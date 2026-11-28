@@ -40,6 +40,33 @@ func TestBuildProxyResolverUsesEnabledDefaultProfile(t *testing.T) {
 	}
 }
 
+func TestApplyRequestTimeoutUsesRuntimeDefaultForUnconfiguredChannels(t *testing.T) {
+	configuration := store.Configuration{
+		Channels: []domain.Channel{
+			{ID: "default"},
+			{ID: "custom", RequestTimeout: 30 * time.Second},
+		},
+		Routes: []domain.Route{{Channels: []domain.Channel{
+			{ID: "default"},
+			{ID: "custom", RequestTimeout: 30 * time.Second},
+		}}},
+	}
+
+	applyRequestTimeout(&configuration, 120*time.Second)
+	if got := configuration.Channels[0].RequestTimeout; got != 120*time.Second {
+		t.Errorf("flat default timeout = %s, want 120s", got)
+	}
+	if got := configuration.Routes[0].Channels[0].RequestTimeout; got != 120*time.Second {
+		t.Errorf("routed default timeout = %s, want 120s", got)
+	}
+	if got := configuration.Channels[1].RequestTimeout; got != 30*time.Second {
+		t.Errorf("custom flat timeout = %s, want it preserved", got)
+	}
+	if got := configuration.Routes[0].Channels[1].RequestTimeout; got != 30*time.Second {
+		t.Errorf("custom routed timeout = %s, want it preserved", got)
+	}
+}
+
 func TestBuildProxyResolverAllowsNoDefaultProfile(t *testing.T) {
 	configuration := store.Configuration{
 		ProxyProfiles: []store.ProxyProfile{
@@ -113,9 +140,8 @@ func TestWarnResponseHeaderTimeoutBelowTheRequestTimeout(t *testing.T) {
 	logger := slog.New(slog.NewJSONHandler(&logged, nil))
 
 	warnResponseHeaderTimeout(logger, config.Config{
-		RequestTimeout:        5 * time.Minute,
 		ResponseHeaderTimeout: 30 * time.Second,
-	})
+	}, 5*time.Minute)
 	warning := logged.String()
 	if !strings.Contains(warning, "response_header_timeout_below_request_timeout") {
 		t.Fatalf("log = %q, want the header bound named", warning)
@@ -125,17 +151,28 @@ func TestWarnResponseHeaderTimeoutBelowTheRequestTimeout(t *testing.T) {
 	}
 
 	logged.Reset()
-	warnResponseHeaderTimeout(logger, config.Config{RequestTimeout: 5 * time.Minute})
+	warnResponseHeaderTimeout(logger, config.Config{}, 5*time.Minute)
 	if logged.Len() != 0 {
 		t.Errorf("log = %q, want silence when the header bound is off", logged.String())
 	}
 
 	logged.Reset()
 	warnResponseHeaderTimeout(logger, config.Config{
-		RequestTimeout:        5 * time.Minute,
 		ResponseHeaderTimeout: 10 * time.Minute,
-	})
+	}, 5*time.Minute)
 	if logged.Len() != 0 {
 		t.Errorf("log = %q, want silence when the header bound is the longer one", logged.String())
+	}
+}
+
+func TestWarnResponseHeaderTimeoutUsesRuntimeRequestTimeout(t *testing.T) {
+	var logged bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&logged, nil))
+
+	warnResponseHeaderTimeout(logger, config.Config{
+		ResponseHeaderTimeout: 3 * time.Minute,
+	}, 120*time.Second)
+	if logged.Len() != 0 {
+		t.Errorf("log = %q, want silence when the runtime request bound is shorter", logged.String())
 	}
 }

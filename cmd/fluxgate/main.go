@@ -138,6 +138,10 @@ func run(parent context.Context, logger *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	runtime, warnings := policy.FromSettings(configuration.Settings, cfg.Policy())
+	for _, warning := range warnings {
+		logger.Warn("policy_setting_ignored", "detail", warning)
+	}
 
 	breakerStore, err := store.NewBreakerAdapter(parent, persistentStore)
 	if err != nil {
@@ -148,8 +152,8 @@ func run(parent context.Context, logger *slog.Logger) error {
 		Store:  breakerStore,
 	}
 
-	applyRequestTimeout(&configuration, cfg.RequestTimeout)
-	warnResponseHeaderTimeout(logger, cfg)
+	applyRequestTimeout(&configuration, runtime.RequestTimeout)
+	warnResponseHeaderTimeout(logger, cfg, runtime.RequestTimeout)
 
 	baseTransport := http.DefaultTransport.(*http.Transport).Clone()
 	baseTransport.DialContext = (&net.Dialer{
@@ -260,10 +264,6 @@ func run(parent context.Context, logger *slog.Logger) error {
 	// stored on top of them. It is installed once here and again after every
 	// console write, so a retry, failover, or cooldown change applies to the next
 	// request rather than at the next restart.
-	runtime, warnings := policy.FromSettings(configuration.Settings, cfg.Policy())
-	for _, warning := range warnings {
-		logger.Warn("policy_setting_ignored", "detail", warning)
-	}
 	engine.SetPolicy(proxy.DispatchPolicy{Retry: runtime.Retry, Failover: runtime.Failover})
 	circuitBreaker.SetPolicy(runtime.Breaker)
 	applyProbeSettings(runtime)
@@ -298,15 +298,15 @@ func run(parent context.Context, logger *slog.Logger) error {
 	// an added channel or a changed weight serves traffic immediately instead of
 	// at the next restart.
 	gatewayAPI.Applier = func(updated store.Configuration) {
-		applyRequestTimeout(&updated, cfg.RequestTimeout)
-		selector.SetRoutes(updated.Routes)
-		proxyResolver.SetConfig(proxyConfiguration(updated))
-		lines.Set(updated)
-		poolBindings.Set(updated)
 		applied, ignored := policy.FromSettings(updated.Settings, cfg.Policy())
 		for _, warning := range ignored {
 			logger.Warn("policy_setting_ignored", "detail", warning)
 		}
+		applyRequestTimeout(&updated, applied.RequestTimeout)
+		selector.SetRoutes(updated.Routes)
+		proxyResolver.SetConfig(proxyConfiguration(updated))
+		lines.Set(updated)
+		poolBindings.Set(updated)
 		engine.SetPolicy(proxy.DispatchPolicy{Retry: applied.Retry, Failover: applied.Failover})
 		circuitBreaker.SetPolicy(applied.Breaker)
 		applyProbeSettings(applied)
@@ -398,13 +398,13 @@ func applyRequestTimeout(configuration *store.Configuration, fallback time.Durat
 // environment — often one carried over from a release whose default was 30s. Naming
 // it at startup is what keeps it from being rediscovered request by request, as an
 // upstream that "did not answer".
-func warnResponseHeaderTimeout(logger *slog.Logger, cfg config.Config) {
-	if cfg.ResponseHeaderTimeout <= 0 || cfg.ResponseHeaderTimeout >= cfg.RequestTimeout {
+func warnResponseHeaderTimeout(logger *slog.Logger, cfg config.Config, requestTimeout time.Duration) {
+	if cfg.ResponseHeaderTimeout <= 0 || cfg.ResponseHeaderTimeout >= requestTimeout {
 		return
 	}
 	logger.Warn("response_header_timeout_below_request_timeout",
 		"response_header_timeout", cfg.ResponseHeaderTimeout.String(),
-		"request_timeout", cfg.RequestTimeout.String(),
+		"request_timeout", requestTimeout.String(),
 		"detail", "an upstream slower than the response header timeout is reported as a failed one; set FLUXGATE_RESPONSE_HEADER_TIMEOUT=0 to bound only by FLUXGATE_REQUEST_TIMEOUT",
 	)
 }

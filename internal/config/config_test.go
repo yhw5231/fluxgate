@@ -16,6 +16,9 @@ func TestDefaultProductionSettings(t *testing.T) {
 	if cfg.MaxRequestBodyBytes <= 0 || cfg.RequestTimeout <= 0 {
 		t.Fatal("default request limits must be positive")
 	}
+	if cfg.RequestTimeout != 120*time.Second || cfg.Policy().RequestTimeout != 120*time.Second {
+		t.Fatalf("request timeout = %s / policy %s, want 120s", cfg.RequestTimeout, cfg.Policy().RequestTimeout)
+	}
 	// A generation outlives a chat completion, so the bound it is given has to be
 	// the longer one: a media timeout that was not would cut a slow image off
 	// before the request it belongs to had finished.
@@ -96,6 +99,9 @@ func TestLoadOverridesProductionSettings(t *testing.T) {
 	}
 	if cfg.RequestTimeout != 45*time.Second || cfg.MediaRequestTimeout != 7*time.Minute || cfg.ConnectTimeout != 2*time.Second || cfg.TLSHandshakeTimeout != 3*time.Second || cfg.ResponseHeaderTimeout != 4*time.Second {
 		t.Fatalf("client timeout overrides not loaded: %#v", cfg)
+	}
+	if cfg.Policy().RequestTimeout != 45*time.Second {
+		t.Fatalf("Policy().RequestTimeout = %s, want environment override 45s", cfg.Policy().RequestTimeout)
 	}
 	if cfg.ReadHeaderTimeout != 6*time.Second || cfg.ReadTimeout != 7*time.Second || cfg.IdleTimeout != 8*time.Second || cfg.ShutdownTimeout != 9*time.Second {
 		t.Fatalf("server timeout overrides not loaded: %#v", cfg)

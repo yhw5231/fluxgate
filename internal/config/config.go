@@ -18,12 +18,9 @@ const (
 	defaultDatabasePath        = "../data/hub.db"
 	defaultMaxRequestBodyBytes = int64(8 << 20)
 	// defaultRequestTimeout bounds one upstream attempt end to end for a request
-	// that is answered as a single body. It is a limit on how long a model may
-	// take to answer, not a limit on how long the caller waits: a reasoning model
-	// regularly needs several minutes, and a gateway that gave up at the sixty
-	// seconds this used to be turned every long answer into a canceled request at
-	// the upstream.
-	defaultRequestTimeout = 5 * time.Minute
+	// answered as a single body, and how long a streamed request may wait for its
+	// first response byte. The console can override this process default live.
+	defaultRequestTimeout = 120 * time.Second
 	// defaultStreamIdleTimeout bounds how long a streamed answer may go without a
 	// byte from the upstream. A stream is bounded by silence rather than by total
 	// duration, so a long answer is served while a stalled upstream is given up.
@@ -101,12 +98,13 @@ type Config struct {
 // overrides individual values of it; the environment supplies the rest.
 func (c Config) Policy() policy.Policy {
 	return policy.Policy{
-		Retry:      c.Retry,
-		Failover:   c.Failover,
-		Breaker:    c.Breaker,
-		RequestLog: c.RequestLog,
-		Usage:      c.Usage,
-		Probe:      c.Probe,
+		RequestTimeout: c.RequestTimeout,
+		Retry:          c.Retry,
+		Failover:       c.Failover,
+		Breaker:        c.Breaker,
+		RequestLog:     c.RequestLog,
+		Usage:          c.Usage,
+		Probe:          c.Probe,
 	}
 }
 

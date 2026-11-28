@@ -1137,7 +1137,7 @@ A request is not held to one clock, because the two ways it can take long are no
 the same failure:
 
 - **A streamed answer is bounded by silence, not by duration.** The upstream has
-  `FLUXGATE_REQUEST_TIMEOUT` (default `5m`) to start answering, and after that may
+  `FLUXGATE_REQUEST_TIMEOUT` (default `120s`) to start answering, and after that may
   take as long as the answer needs, provided it never goes quiet for longer than
   `FLUXGATE_STREAM_IDLE_TIMEOUT` (default `2m`). Cutting a stream at a fixed
   duration would end a healthy long answer halfway through — and the upstream
@@ -1643,10 +1643,10 @@ removes its entry rather than storing one.
 
 - `FLUXGATE_REQUEST_TIMEOUT`: End-to-end bound on one upstream attempt for a request
   that is answered as a single body, and the time an upstream is given to *start*
-  answering a streamed one. Default: `5m`. It bounds how long a model may take to
-  answer, so it is measured in minutes: a reasoning model routinely needs several,
-  and a shorter value turns every long answer into a request the upstream records as
-  canceled while the gateway was still waiting as configured.
+  answering a streamed one. Default: `120s`. Change it live in 设置 → 运行策略 →
+  上游请求, or set `FLUXGATE_REQUEST_TIMEOUT` for the process default. A streamed
+  answer that has started is bounded by silence instead; image and video generation
+  uses `FLUXGATE_MEDIA_REQUEST_TIMEOUT`.
 - `FLUXGATE_STREAM_IDLE_TIMEOUT`: How long a streamed answer may go without a byte
   from the upstream before the attempt is given up. Default: `2m`. A stream is
   bounded by silence, not by duration: it is not held to the request timeout above,

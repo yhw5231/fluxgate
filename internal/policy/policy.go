@@ -28,6 +28,7 @@ import (
 // management API reads and writes, so a console form and a hand-written setting
 // row mean the same thing.
 const (
+	KeyRequestTimeout        = "gateway.request.timeout_seconds"
 	KeyFailoverEnabled       = "gateway.failover.enabled"
 	KeyFailoverCrossUpstream = "gateway.failover.cross_upstream"
 
@@ -63,6 +64,7 @@ const (
 	maxProbeIdleSeconds          = int64(7 * 24 * 60 * 60)
 	maxProbeKeep                 = int64(100000)
 	maxProbeConcurrency          = int64(64)
+	maxRequestTimeoutSeconds     = 3600.0
 )
 
 // Kind classifies an editable value so a console can pick a widget and the
@@ -79,6 +81,7 @@ const (
 
 // Sections group the fields the way the console presents them.
 const (
+	SectionRequest    = "request"
 	SectionFailover   = "failover"
 	SectionRetry      = "retry"
 	SectionBreaker    = "breaker"
@@ -103,6 +106,7 @@ func number(value float64) *float64 { return &value }
 // Fields lists the editable policy values in the order the console shows them.
 func Fields() []Field {
 	return []Field{
+		{Key: KeyRequestTimeout, Section: SectionRequest, Kind: KindFloat, Unit: "s", Min: number(0.000000001), Max: number(maxRequestTimeoutSeconds)},
 		{Key: KeyFailoverEnabled, Section: SectionFailover, Kind: KindBool},
 		{Key: KeyFailoverCrossUpstream, Section: SectionFailover, Kind: KindBool},
 
@@ -138,12 +142,13 @@ func Fields() []Field {
 
 // Policy is the complete runtime traffic policy.
 type Policy struct {
-	Retry      domain.RetryPolicy
-	Failover   domain.FailoverPolicy
-	Breaker    breaker.Policy
-	RequestLog RequestLogPolicy
-	Usage      UsagePolicy
-	Probe      ProbePolicy
+	RequestTimeout time.Duration
+	Retry          domain.RetryPolicy
+	Failover       domain.FailoverPolicy
+	Breaker        breaker.Policy
+	RequestLog     RequestLogPolicy
+	Usage          UsagePolicy
+	Probe          ProbePolicy
 }
 
 // ProbePolicy says when the gateway checks that an upstream credential still
@@ -189,6 +194,7 @@ type RequestLogPolicy struct {
 // values, and they are what a value returns to when its override is cleared.
 func Default() Policy {
 	return Policy{
+		RequestTimeout: 120 * time.Second,
 		Retry: domain.RetryPolicy{
 			MaxAttempts:           defaultMaxAttempts,
 			MaxAttemptsPerChannel: defaultMaxAttemptsPerChannel,
@@ -247,6 +253,7 @@ var (
 // answers with, keyed by setting key.
 func (p Policy) Values() map[string]any {
 	return map[string]any{
+		KeyRequestTimeout:        p.RequestTimeout.Seconds(),
 		KeyFailoverEnabled:       p.Failover.Enabled,
 		KeyFailoverCrossUpstream: p.Failover.CrossUpstream,
 
@@ -379,6 +386,8 @@ func (e ConstraintError) Error() string { return e.Message }
 // database.
 func Validate(p Policy) error {
 	switch {
+	case p.RequestTimeout < time.Nanosecond || p.RequestTimeout.Seconds() > maxRequestTimeoutSeconds:
+		return ConstraintError{KeyRequestTimeout, fmt.Sprintf("must be positive and no greater than %.0f seconds", maxRequestTimeoutSeconds)}
 	case p.Retry.MaxAttempts < 1 || p.Retry.MaxAttempts > maxAttemptsCeiling:
 		return ConstraintError{KeyRetryMaxAttempts, fmt.Sprintf("must be between 1 and %d", maxAttemptsCeiling)}
 	case p.Retry.MaxAttemptsPerChannel < 1 || p.Retry.MaxAttemptsPerChannel > maxAttemptsPerChannelCeiling:
@@ -549,6 +558,12 @@ func rawValue(kind Kind, text string) any {
 func setValue(current Policy, key, text string) (Policy, error) {
 	next := current
 	switch key {
+	case KeyRequestTimeout:
+		seconds, err := strconv.ParseFloat(text, 64)
+		if err != nil {
+			return current, err
+		}
+		next.RequestTimeout = time.Duration(seconds * float64(time.Second))
 	case KeyFailoverEnabled, KeyFailoverCrossUpstream:
 		flag, err := strconv.ParseBool(text)
 		if err != nil {

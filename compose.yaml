@@ -43,7 +43,7 @@ services:
       # 请求体大小上限（字节），默认 8 MiB
       FLUXGATE_MAX_BODY_BYTES: "${FLUXGATE_MAX_BODY_BYTES:-8388608}"
       # 上游请求超时（非流式请求的端到端上限）
-      FLUXGATE_REQUEST_TIMEOUT: "${FLUXGATE_REQUEST_TIMEOUT:-5m}"
+      FLUXGATE_REQUEST_TIMEOUT: "${FLUXGATE_REQUEST_TIMEOUT:-120s}"
       # 流式（SSE）回答的静默上限：上游两次输出之间最长停顿，不受上面的端到端超时约束
       FLUXGATE_STREAM_IDLE_TIMEOUT: "${FLUXGATE_STREAM_IDLE_TIMEOUT:-2m}"
       # 流式回答静默时写给客户端的心跳间隔，必须小于静默上限；0s 关闭

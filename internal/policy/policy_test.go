@@ -40,6 +40,7 @@ func TestApplyOverridesOneValueAndClearingRestoresTheDefault(t *testing.T) {
 // round trip through the settings table.
 func TestFromSettingsReadsBackEveryValue(t *testing.T) {
 	stored := map[string]string{
+		KeyRequestTimeout:             "120",
 		KeyFailoverEnabled:            "false",
 		KeyFailoverCrossUpstream:      "false",
 		KeyRetryMaxAttempts:           "6",
@@ -58,6 +59,9 @@ func TestFromSettingsReadsBackEveryValue(t *testing.T) {
 	applied, warnings := FromSettings(stored, Default())
 	if len(warnings) != 0 {
 		t.Fatalf("FromSettings() warnings = %v, want none", warnings)
+	}
+	if applied.RequestTimeout != 120*time.Second {
+		t.Errorf("request timeout = %s, want 120s", applied.RequestTimeout)
 	}
 	if applied.Failover.Enabled || applied.Failover.CrossUpstream {
 		t.Error("failover overrides were not applied")

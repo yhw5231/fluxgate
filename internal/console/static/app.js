@@ -5512,9 +5512,13 @@
    * how long a failing line is held out of rotation. The gateway owns the field
    * list, so a policy value added there shows up here without a change to this
    * file; only the labels and the wording of each section live here. */
-  var POLICY_SECTION_ORDER = ['failover', 'retry', 'breaker', 'request_log', 'usage', 'probe'];
+  var POLICY_SECTION_ORDER = ['request', 'failover', 'retry', 'breaker', 'request_log', 'usage', 'probe'];
 
   var POLICY_SECTIONS = {
+    request: {
+      title: '上游请求',
+      help: '限制单次上游尝试的等待时间。非流式请求按完整响应计时；流式请求等待首个响应后改按静默时限计时；图片和视频生成使用单独时限。'
+    },
     failover: {
       title: '故障转移',
       help: '一条线路失败后，请求是否换到别的线路继续。关闭后只在同一条线路上重试，便于观察某个上游本身的失败。'
@@ -5542,6 +5546,7 @@
   };
 
   var POLICY_FIELDS = {
+    'gateway.request.timeout_seconds': { label: '上游请求超时', unit: 's', help: '每次请求单独计时；超过后本次上游尝试会取消并按超时错误处理。未被环境变量覆盖时默认 120 秒。' },
     'gateway.failover.enabled': { label: '启用故障转移' },
     'gateway.failover.cross_upstream': { label: '允许跨上游转移', help: '关闭后只在同一个上游的不同密钥之间切换，不会换到其它上游。' },
     'gateway.retry.max_attempts': { label: '单次请求最多尝试', unit: 'count' },

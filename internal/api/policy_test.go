@@ -25,6 +25,7 @@ func TestPolicyUpdateStoresReportsAndClearsValues(t *testing.T) {
 			policy.KeyRetryMaxAttemptsPerChannel: 2,
 			policy.KeyBreakerBaseCooldownSeconds: 120,
 			policy.KeyFailoverCrossUpstream:      false,
+			policy.KeyRequestTimeout:             120,
 		},
 	})
 	if response.status != http.StatusOK {
@@ -35,7 +36,7 @@ func TestPolicyUpdateStoresReportsAndClearsValues(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadSettings() error = %v", err)
 	}
-	if stored[policy.KeyRetryMaxAttempts] != "4" || stored[policy.KeyBreakerBaseCooldownSeconds] != "120" {
+	if stored[policy.KeyRetryMaxAttempts] != "4" || stored[policy.KeyBreakerBaseCooldownSeconds] != "120" || stored[policy.KeyRequestTimeout] != "120" {
 		t.Errorf("stored settings = %v, want the submitted values", stored)
 	}
 
@@ -45,6 +46,9 @@ func TestPolicyUpdateStoresReportsAndClearsValues(t *testing.T) {
 	}
 	if value, ok := applied[policy.KeyFailoverCrossUpstream].(bool); !ok || value {
 		t.Errorf("policy.failover.cross_upstream = %v, want false", applied[policy.KeyFailoverCrossUpstream])
+	}
+	if value, ok := applied[policy.KeyRequestTimeout].(float64); !ok || value != 120 {
+		t.Errorf("policy.request.timeout_seconds = %v, want 120", applied[policy.KeyRequestTimeout])
 	}
 
 	fields, ok := response.body["configuration"].(map[string]any)["policy_fields"].([]any)
