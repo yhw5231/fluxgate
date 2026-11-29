@@ -176,8 +176,10 @@
     els.requestsModel = $('requests-model');
     els.requestsRetention = document.querySelector('[data-panel="requests"] [data-retention]');
     els.requestsClear = $('requests-clear');
+    els.requestsFirst = $('requests-first');
     els.requestsPrev = $('requests-prev');
     els.requestsNext = $('requests-next');
+    els.requestsLast = $('requests-last');
     els.requestsPageNote = document.querySelector('[data-page-note]');
 
     // The usage view: one window selector, four totals, and one table per way of
@@ -649,6 +651,7 @@
     '模型名是 deepseek-v4.1-flash，「上游模型名」自动填 cn:deepseek-v4.1-flash，' +
     '发往上游的就是上游列出的写法；同一个模型由多个分组提供时（cn: 与 global:）' +
     '只留一条，行里标出另一种写法，「上游模型名」可改成想要的那一组。' +
+    '模型列表里的模型名可以直接修改，改名时会保留原来的上游模型名；手动添加时也可以同时填写两者。' +
     '「获取模型」按上游最新的列表重建：勾选保持原样，上游新增的模型默认不勾选，' +
     '用「全选」「反选」或逐个勾选来挑；上游不再提供的自动取消勾选并标出。' +
     '全选和反选只作用于当前筛选显示的模型，也可以手动添加模型名。';
@@ -2817,7 +2820,9 @@
       // Records age out of the log while a page is open, so the page the operator
       // is on can stop existing. Falling back to the last page keeps the view on
       // records rather than on an empty table.
-      if (state.requests.records.length === 0 && state.requests.page > 0 && state.requests.total > 0) {
+      if (state.requests.total === 0) {
+        state.requests.page = 0;
+      } else if (state.requests.records.length === 0 && state.requests.page > 0) {
         state.requests.page = requestPages() - 1;
         refresh();
       }
@@ -3697,13 +3702,15 @@
   }
 
   /* renderRequestPager says which page is open and how many there are, and offers
-   * the two moves that make sense from here. The buttons are disabled rather than
+   * first, previous, next and last page. The buttons are disabled rather than
    * hidden, so the pager does not jump around as the log grows. */
   function renderRequestPager(total, pages) {
     if (!els.requestsPrev) { return; }
     var page = state.requests.page;
-    els.requestsPrev.disabled = page <= 0;
+    els.requestsFirst.disabled = total === 0 || page <= 0;
+    els.requestsPrev.disabled = total === 0 || page <= 0;
     els.requestsNext.disabled = total === 0 || page >= pages - 1;
+    els.requestsLast.disabled = total === 0 || page >= pages - 1;
     els.requestsPageNote.textContent = '';
     // An empty log has no page to name, so it is counted rather than numbered.
     if (total === 0) {
@@ -3720,6 +3727,21 @@
     if (next === state.requests.page) { return; }
     state.requests.page = next;
     refresh();
+  }
+
+  function bindRequestPager() {
+    if (els.requestsFirst) {
+      els.requestsFirst.addEventListener('click', function () { goToRequestPage(0); });
+    }
+    if (els.requestsPrev) {
+      els.requestsPrev.addEventListener('click', function () { goToRequestPage(state.requests.page - 1); });
+    }
+    if (els.requestsNext) {
+      els.requestsNext.addEventListener('click', function () { goToRequestPage(state.requests.page + 1); });
+    }
+    if (els.requestsLast) {
+      els.requestsLast.addEventListener('click', function () { goToRequestPage(requestPages() - 1); });
+    }
   }
 
   /* formatClock renders a record's time as a log line: the time of day is what
@@ -3748,7 +3770,8 @@
       // No attempt reached an upstream, so there is no upstream status to show.
       return badge('未转发', 'muted');
     }
-    var variant = status >= 500 ? 'danger' : (status >= 400 ? 'warning' : 'success');
+    var failed = record.failed || status !== 200 || String(record.error_code || '').trim() !== '';
+    var variant = status >= 500 ? 'danger' : (failed ? 'warning' : 'success');
     var node = badge(String(status), variant);
     if (record.error_code) { node.title = record.error_code; }
     return node;
@@ -4528,7 +4551,6 @@
     wrapper.appendChild(heading);
 
     var rows = [];
-    var known = {};
     var filter = '';
     var storedMapping = parseJSON(row ? row.model_mapping : null);
     var storedModels = parseJSON(row ? row.models : null);
@@ -4571,6 +4593,11 @@
     toolbar.appendChild(status);
     wrapper.appendChild(toolbar);
 
+    var columns = element('div', 'model-columns');
+    columns.appendChild(element('span', ''));
+    columns.appendChild(element('span', '', '模型名'));
+    columns.appendChild(element('span', '', '上游模型名'));
+    wrapper.appendChild(columns);
     var list = element('div', 'model-list');
     wrapper.appendChild(list);
 
@@ -4579,20 +4606,30 @@
     manualInput.type = 'text';
     manualInput.className = 'field-input';
     manualInput.placeholder = '手动添加一个模型名';
+    manualInput.setAttribute('aria-label', '手动添加的模型名');
+    var manualTarget = document.createElement('input');
+    manualTarget.type = 'text';
+    manualTarget.className = 'field-input';
+    manualTarget.placeholder = '上游模型名（可选）';
+    manualTarget.setAttribute('aria-label', '手动添加的上游模型名');
     var manualButton = busyButton('btn btn-ghost btn-small', '添加');
     manualButton.addEventListener('click', function () {
       var name = manualInput.value.trim();
       if (!name) { return; }
-      addModel(name, true, '');
+      addModel(name, true, manualTarget.value.trim());
       manualInput.value = '';
+      manualTarget.value = '';
       filter = '';
       filterInput.value = '';
       paint();
     });
-    manualInput.addEventListener('keydown', function (event) {
-      if (event.key === 'Enter') { event.preventDefault(); manualButton.click(); }
+    [manualInput, manualTarget].forEach(function (input) {
+      input.addEventListener('keydown', function (event) {
+        if (event.key === 'Enter') { event.preventDefault(); manualButton.click(); }
+      });
     });
     manual.appendChild(manualInput);
+    manual.appendChild(manualTarget);
     manual.appendChild(manualButton);
     wrapper.appendChild(manual);
 
@@ -4609,31 +4646,32 @@
       if (!listed) { return; }
       var exposed = canonicalModelName(listed);
       if (!target && exposed !== listed) { target = listed; }
-      if (known[exposed]) {
-        if (checked) { known[exposed].checked = true; }
-        if (target && !known[exposed].target) { known[exposed].target = target; }
-        if (known[exposed].spellings.indexOf(listed) < 0) { known[exposed].spellings.push(listed); }
-        return;
+      var existing = rows.filter(function (entry) { return entry.name === exposed; })[0];
+      if (existing) {
+        if (checked) { existing.checked = true; }
+        if (target && !existing.target) { existing.target = target; }
+        if (existing.spellings.indexOf(listed) < 0) { existing.spellings.push(listed); }
+        return false;
       }
       var entry = {
-        name: exposed, listed: listed, checked: checked === true, target: target || '', unlisted: false,
+        name: exposed, listed: target || listed, checked: checked === true, target: target || '', unlisted: false,
         // spellings are the ways the upstream writes this model — its channel
         // groups, for a platform that serves it from more than one.
-        spellings: [listed]
+        spellings: [target || listed]
       };
-      known[exposed] = entry;
       rows.push(entry);
       rows.sort(function (left, right) { return left.name < right.name ? -1 : (left.name > right.name ? 1 : 0); });
+      return true;
     }
 
     /* refreshEntry points an entry at what the upstream lists now. The spelling
      * is taken over as it is, and the name to send follows it whenever that name
      * was derived from a listing rather than typed: the entry carries none, or it
-     * carries a spelling of this same model under another channel path or variant
-     * (canonicalModelName reduces those to the same model). A target that names a
-     * different model is a deliberate remap and is left alone. */
+     * carries a spelling of the previously listed upstream model under another
+     * channel path or variant. The exposed name may be an operator-defined alias;
+     * refreshing a listing must not replace it. */
     function refreshEntry(entry, spelling) {
-      var derived = !entry.target || canonicalModelName(entry.target) === entry.name;
+      var derived = !entry.target || canonicalModelName(entry.target) === canonicalModelName(entry.listed);
       var changed = entry.listed !== spelling;
       entry.listed = spelling;
       entry.unlisted = false;
@@ -4665,7 +4703,7 @@
      *
      * Returns what changed, for the message the probe reports itself with. */
     function applyListing(models) {
-      var seen = {};
+      var seen = Object.create(null);
       var refreshed = 0;
       var added = 0;
       var returned = 0;
@@ -4679,32 +4717,36 @@
           return;
         }
         seen[exposed] = [spelling];
-        var entry = known[exposed];
-        if (!entry) {
-          addModel(spelling, false, '');
-          added += 1;
+      });
+      var unlisted = 0;
+      var covered = Object.create(null);
+      rows.forEach(function (entry) {
+        // 获取列表按实际发往上游的名字匹配，客户端使用的别名不必出现在上游列表里。
+        var identity = canonicalModelName(entry.target || entry.name);
+        var spellings = seen[identity];
+        entry.spellings = spellings || [entry.listed];
+        if (!spellings) {
+          entry.unlisted = true;
+          entry.checked = false;
+          unlisted += 1;
           return;
         }
+        covered[identity] = true;
         // 上一次没列出、这次又出现的模型恢复勾选：它在原来启用的列表里，当时的取消
         // 勾选是探测做的，不是 operator 选的。
         var returning = entry.unlisted === true;
-        if (refreshEntry(entry, spelling)) { refreshed += 1; }
+        if (refreshEntry(entry, spellings[0])) { refreshed += 1; }
         if (returning) {
           entry.checked = true;
           returned += 1;
         }
       });
-      var unlisted = 0;
-      rows.forEach(function (entry) {
-        var spellings = seen[entry.name];
-        // 上游这次列出的每一种写法，含没被选中的那一组。
-        entry.spellings = spellings || [entry.listed];
-        if (spellings) { return; }
-        entry.unlisted = true;
-        // 上游不再提供它了：留着让 operator 看得见，但不能还勾着，否则保存后
-        // 会留下一条走不通的路由。
-        entry.checked = false;
-        unlisted += 1;
+      Object.keys(seen).forEach(function (identity) {
+        if (covered[identity]) { return; }
+        var spelling = seen[identity][0];
+        if (addModel(spelling, false, '')) { added += 1; }
+        var entry = rows.filter(function (candidate) { return candidate.name === identity; })[0];
+        if (entry) { entry.spellings = seen[identity]; }
       });
       return {
         refreshed: refreshed, unlisted: unlisted, added: added, returned: returned,
@@ -4715,7 +4757,11 @@
 
     function visibleRows() {
       if (!filter) { return rows; }
-      return rows.filter(function (entry) { return entry.name.toLowerCase().indexOf(filter) !== -1; });
+      return rows.filter(function (entry) {
+        return [entry.name, entry.target, entry.listed].some(function (name) {
+          return String(name || '').toLowerCase().indexOf(filter) !== -1;
+        });
+      });
     }
 
     function paint() {
@@ -4727,16 +4773,34 @@
           : '没有符合筛选条件的模型。'));
       }
       visible.forEach(function (entry) {
-        var line = element('label', 'model-line');
+        var line = element('div', 'model-line');
         var box = document.createElement('input');
         box.type = 'checkbox';
         box.checked = entry.checked;
+        box.setAttribute('aria-label', '选择模型 ' + entry.name);
         box.addEventListener('change', function () {
           entry.checked = box.checked;
           updateStatus();
         });
         line.appendChild(box);
-        var label = element('span', 'model-name mono', entry.name);
+        var label = element('span', 'model-name mono');
+        var name = document.createElement('input');
+        name.type = 'text';
+        name.className = 'field-input model-exposed';
+        name.placeholder = '模型名';
+        name.setAttribute('aria-label', '模型名');
+        name.value = entry.name;
+        name.addEventListener('input', function () {
+          var exposed = canonicalModelName(name.value);
+          if (exposed !== entry.name && !entry.target && entry.name) {
+            entry.target = entry.name;
+            target.value = entry.target;
+          }
+          entry.name = exposed;
+          box.setAttribute('aria-label', '选择模型 ' + entry.name);
+        });
+        name.addEventListener('change', function () { name.value = entry.name; });
+        label.appendChild(name);
         if (entry.listed && entry.listed !== entry.name) {
           // 上游的写法与暴露的名字不同时说清楚原来叫什么，否则 operator 会觉得
           // 自己勾选的模型被改掉了。
@@ -4763,6 +4827,7 @@
         target.type = 'text';
         target.className = 'field-input model-target';
         target.placeholder = '上游模型名（可选）';
+        target.setAttribute('aria-label', '上游模型名');
         target.value = entry.target;
         target.addEventListener('input', function () { entry.target = target.value.trim(); });
         line.appendChild(target);
@@ -4870,15 +4935,22 @@
       return '';
     }
 
+    function selectedModels() {
+      var seen = Object.create(null);
+      return rows.filter(function (entry) { return entry.checked; }).map(function (entry) {
+        if (!entry.name) { throw new FieldError('模型名不能为空。'); }
+        if (seen[entry.name]) { throw new FieldError('模型名「' + entry.name + '」重复。'); }
+        seen[entry.name] = true;
+        return entry.name;
+      });
+    }
+
     return {
       wrapper: wrapper,
       fields: [
         {
           name: 'models', kind: 'json_array', required: false, input: list, wrapper: wrapper,
-          read: function () {
-            return rows.filter(function (entry) { return entry.checked; })
-              .map(function (entry) { return entry.name; });
-          }
+          read: selectedModels
         },
         {
           name: 'model_mapping', kind: 'json_object', required: false, input: list, wrapper: wrapper,
@@ -6223,16 +6295,7 @@
         }, 300);
       });
     }
-    if (els.requestsPrev) {
-      els.requestsPrev.addEventListener('click', function () {
-        goToRequestPage(state.requests.page - 1);
-      });
-    }
-    if (els.requestsNext) {
-      els.requestsNext.addEventListener('click', function () {
-        goToRequestPage(state.requests.page + 1);
-      });
-    }
+    bindRequestPager();
     if (els.requestsClear) {
       els.requestsClear.addEventListener('click', clearRequestLog);
     }

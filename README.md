@@ -450,7 +450,10 @@ upstreams:
   `cn:deepseek-v4.1-flash` is exposed as `deepseek-v4.1-flash` and still sent to that
   upstream as `cn:deepseek-v4.1-flash`. Each selected model takes an optional upstream
   model name, prefilled with that spelling and editable, so it can be pointed somewhere
-  else. Asking again rebuilds
+  else. The exposed model name is also editable; renaming it keeps the upstream
+  name, and manually adding a model accepts both names together. Asking again matches
+  entries by their upstream model names so custom exposed names and their selections
+  are preserved, and rebuilds
   the list from the answer: a model the upstream now lists under a renamed channel is
   re-pointed at the name it uses now instead of keeping the one it was picked under,
   a name typed by hand is left alone, a model that has just appeared in the listing is
@@ -858,13 +861,17 @@ key`, `model not found` — is what names the cause of a failure, and the record
 it is kept. The console shows it under 请求记录, and `GET /management/requests` returns
 it as JSON.
 
+The console reads 20 records per page. 首页 and 末页 jump to the first and last
+page of the current filtered log.
+
 `GET /management/requests` accepts:
 
 | Query | Meaning |
 | --- | --- |
-| `limit` | How many records to return, newest first. Default `200`, at most `2000`. |
+| `limit` | How many records to return, newest first. Default `20`, at most `2000`. |
+| `offset` | Skip this many matching records to read another page. |
 | `since` | Return only records newer than this row id, which is how a caller polls. |
-| `failed=1` | Only the requests that were not served. |
+| `failed=1` | Requests with a status other than `200`, or a recorded error code. |
 | `model` | Only the requests for one model, compared without case. |
 
 Each record carries the request id, the time, the path and client address, the client key

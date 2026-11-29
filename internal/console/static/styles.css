@@ -835,7 +835,7 @@ input[type="password"].field-input { font-family: var(--font-mono); }
 }
 
 /* 请求记录的分页：翻页按钮和「第 2 / 7 页」挨在一起，翻到哪一页一眼能看见。 */
-.pager { display: inline-flex; align-items: center; gap: 8px; }
+.pager { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .pager-note { font-size: 11.5px; color: var(--text-muted); white-space: nowrap; }
 .pager-note .pager-total { color: var(--text-faint); }
 
@@ -1466,6 +1466,7 @@ input[type="password"].field-input { font-family: var(--font-mono); }
 }
 
 .model-line,
+.model-columns,
 .choice-line {
   display: grid;
   grid-template-columns: 18px minmax(0, 1fr) minmax(120px, 42%);
@@ -1477,6 +1478,10 @@ input[type="password"].field-input { font-family: var(--font-mono); }
 }
 
 .choice-line { grid-template-columns: 18px minmax(0, 1fr) auto; }
+
+.model-columns { margin-top: 10px; padding: 0 14px; font-size: 11.5px; color: var(--text-faint); cursor: default; }
+.model-columns + .model-list { margin-top: 4px; }
+.model-line { cursor: default; }
 
 .model-line:hover,
 .choice-line:hover { background: rgba(var(--tint-rgb), 0.07); }
@@ -1514,7 +1519,7 @@ input[type="password"].field-input { font-family: var(--font-mono); }
   color: var(--warning);
 }
 
-.model-line .model-target { padding: 5px 8px; font-size: 12px; }
+.model-line .field-input { min-width: 0; padding: 5px 8px; font-size: 12px; }
 
 .picker-manual {
   display: flex;
@@ -1523,7 +1528,7 @@ input[type="password"].field-input { font-family: var(--font-mono); }
   margin-top: 8px;
 }
 
-.picker-manual .field-input { flex: 1; }
+.picker-manual .field-input { flex: 1; min-width: 0; }
 
 /* ===== Policy panels =====
    A policy section is generated from the field list the gateway returns, so

@@ -122,8 +122,7 @@ type RequestLogFilter struct {
 	// matches, so page two of a filtered view is the next page of what the
 	// operator is looking at.
 	Offset int
-	// FailedOnly keeps the requests that were not served, which is what an
-	// operator hunting a failure wants.
+	// FailedOnly keeps non-200 requests and records carrying an error code.
 	FailedOnly bool
 	// Model matches the requested model, compared without case.
 	Model string
@@ -201,11 +200,8 @@ func requestLogWhere(filter RequestLogFilter) (string, []any) {
 		args = append(args, filter.SinceID)
 	}
 	if filter.FailedOnly {
-		// A request that never reached an upstream carries no status at all and is
-		// a failure the operator needs to see just as much as a 502. So is a record
-		// that carries an error code with a served status: a probe whose upstream
-		// answered 200 with the wrong result is one.
-		clauses = append(clauses, "(status = 0 OR status >= 400 OR error_code <> '')")
+		// Match RequestRecord.Failed: only a 200 without an error is successful.
+		clauses = append(clauses, "(status <> 200 OR TRIM(error_code) <> '')")
 	}
 	if model := strings.TrimSpace(filter.Model); model != "" {
 		clauses = append(clauses, "model = ? COLLATE NOCASE")

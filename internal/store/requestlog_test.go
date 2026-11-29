@@ -129,6 +129,9 @@ func TestRequestLogFiltersRecords(t *testing.T) {
 	}
 
 	written := []domain.RequestRecord{
+		{RequestID: "created", At: time.Now().UTC(), Model: "other-model", Status: 201},
+		{RequestID: "no-content", At: time.Now().UTC(), Model: "other-model", Status: 204},
+		{RequestID: "redirect", At: time.Now().UTC(), Model: "other-model", Status: 302},
 		// A probe whose upstream answered 200 but with the wrong result is a failure
 		// the failed filter has to show, even though its status is a success.
 		{RequestID: "probe-wrong", At: time.Now().UTC(), Model: "probe-model", Status: 200, ErrorCode: "wrong_answer", Source: domain.RequestSourceProbe},
@@ -147,8 +150,8 @@ func TestRequestLogFiltersRecords(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListRequestRecords(failed) error = %v", err)
 	}
-	if got := requestIDs(failed); got != "unrouted,other,bad,probe-wrong" {
-		t.Errorf("failed records = %s, want the four that were not served, newest first", got)
+	if got := requestIDs(failed); got != "unrouted,other,bad,probe-wrong,redirect,no-content,created" {
+		t.Errorf("failed records = %s, want every non-200 or errored request, newest first", got)
 	}
 
 	byModel, err := store.ListRequestRecords(ctx, RequestLogFilter{Model: "GPT-4O"})

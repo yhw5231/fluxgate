@@ -36,14 +36,17 @@ function loadConsole() {
     setAttribute(name, value) { this.attributes[name] = String(value); }
     getAttribute(name) { return this.attributes[name]; }
     addEventListener(name, handler) { this.listeners[name] = handler; }
+    click() { if (!this.disabled && this.listeners.click) return this.listeners.click(); }
     focus() { document.activeElement = this; }
     contains(node) { return this === node || this.children.some(child => child.contains(node)); }
     querySelectorAll(selector) {
       const found = [];
       function visit(node) {
         node.children.forEach(child => {
-          if ((selector === '.btn-label' && child.className.split(/\s+/).includes('btn-label')) ||
-            (selector === '.field-help' && child.className.split(/\s+/).includes('field-help')) ||
+          const attribute = selector.match(/^\[([^=]+)="([^"]*)"\]$/);
+          if ((selector.startsWith('.') && child.className.split(/\s+/).includes(selector.slice(1))) ||
+            (attribute && child.getAttribute(attribute[1]) === attribute[2]) ||
+            selector.split(',').some(tag => child.tagName === tag.trim()) ||
             (selector.startsWith('button:not(') && ((child.tagName === 'button' && !child.disabled) || child.getAttribute('tabindex') === '0'))) found.push(child);
           visit(child);
         });
@@ -69,6 +72,7 @@ function loadConsole() {
   const instrumented = original.replace(marker, `globalThis.consoleUnderTest={state,els,FIELDS,RESOURCES,breakerLineCell,breakerResetTarget,
     runProbeSweep,probeUpstreamNow,probeChannelNow,actionCell,buildField,createKeysField,createModelPicker,
     openUpstreamHelp,closeUpstreamHelp,upstreamHelpKeydown,renderUpstreamHelp,renderBreakers,
+    bindRequestPager,renderRequestPager,requestPages,requestsQuery,goToRequestPage,applyRequestLog,requestStatusBadge,
     stubEffects(effects){showNotice=effects.notice;showBanner=effects.banner;showAuth=effects.auth;refresh=effects.refresh;}};
     if (document.readyState === 'loading')`);
   vm.runInNewContext(instrumented, context, { filename: 'app.js' });
@@ -285,6 +289,179 @@ function testBreakerHistory() {
   assert.equal(ui.breakerResetTarget({site_name: 'No identity'}), null);
 }
 
+function modelPicker(row) {
+  const harness = loadConsole();
+  const { ui, Node } = harness;
+  ui.els.editorFields = new Node('div');
+  ui.els.editorFeedback = new Node('div');
+  const url = new Node('div');
+  url.setAttribute('data-field', 'url');
+  const input = new Node('input'); input.value = 'https://upstream.example/v1';
+  url.appendChild(input); ui.els.editorFields.appendChild(url);
+  const picker = ui.createModelPicker(row);
+  ui.els.editorFields.appendChild(picker.wrapper);
+  return { ...harness, picker };
+}
+
+function testRequestPager() {
+  const { ui, effects, button, Node } = loadConsole();
+  for (const name of ['First', 'Prev', 'Next', 'Last']) { ui.els['requests' + name] = button(name); }
+  ui.els.requestsPageNote = new Node('span');
+  ui.state.requests.total = 41;
+  ui.state.requests.failedOnly = true;
+  ui.state.requests.model = 'cn:gpt-4.1';
+  ui.bindRequestPager();
+  const render = () => ui.renderRequestPager(ui.state.requests.total, ui.requestPages());
+  const disabled = () => ['First', 'Prev', 'Next', 'Last'].map(name => ui.els['requests' + name].disabled);
+  render();
+  assert.deepEqual(disabled(), [true, true, false, false]);
+  assert.ok(ui.els.requestsPageNote.textContent.includes('第 1 / 3 页'));
+  ui.els.requestsLast.click(); render();
+  assert.equal(ui.state.requests.page, 2);
+  assert.equal(ui.requestsQuery(), '/management/requests?limit=20&offset=40&failed=1&model=cn%3Agpt-4.1',
+    'jumping to the last page preserves both filters');
+  assert.deepEqual(disabled(), [false, false, true, true]);
+  assert.ok(ui.els.requestsPageNote.textContent.includes('第 3 / 3 页'));
+  const refreshes = effects.refreshes;
+  ui.els.requestsLast.click(); ui.els.requestsNext.click();
+  assert.equal(effects.refreshes, refreshes, 'disabled last-page buttons do not request another page');
+  ui.els.requestsPrev.click(); render();
+  assert.equal(ui.state.requests.page, 1);
+  assert.deepEqual(disabled(), [false, false, false, false]);
+  ui.els.requestsFirst.click(); render();
+  assert.equal(ui.state.requests.page, 0);
+  assert.match(ui.requestsQuery(), /offset=0&failed=1&model=cn%3Agpt-4.1/);
+  ui.els.requestsNext.click(); render();
+  assert.equal(ui.state.requests.page, 1, 'ordinary next-page navigation still works');
+  ui.goToRequestPage(999);
+  assert.equal(ui.state.requests.page, 2, 'page navigation cannot run beyond the last page');
+  ui.applyRequestLog({ok: true, body: {requests: [], total: 1}}); render();
+  assert.equal(ui.state.requests.page, 0, 'retention shrinking the log returns to its remaining page');
+  assert.deepEqual(disabled(), [true, true, true, true], 'one page has no possible navigation');
+  ui.state.requests.page = 4;
+  ui.applyRequestLog({ok: true, body: {requests: [], total: 0}}); render();
+  assert.equal(ui.state.requests.page, 0, 'an emptied log resets the page');
+  assert.equal(ui.els.requestsPageNote.textContent, '共 0 条');
+  assert.deepEqual(disabled(), [true, true, true, true]);
+}
+
+function testRequestFailureBadges() {
+  const { ui } = loadConsole();
+  for (const status of [101, 201, 204, 206, 301, 302, 304, 400, 429]) {
+    assert.equal(ui.requestStatusBadge({status, failed: false}).className, 'badge badge-warning', String(status));
+  }
+  assert.equal(ui.requestStatusBadge({status: 200, failed: false}).className, 'badge badge-success');
+  assert.equal(ui.requestStatusBadge({status: 200, error_code: 'wrong_answer'}).className, 'badge badge-warning');
+  assert.equal(ui.requestStatusBadge({status: 200, error_code: '   '}).className, 'badge badge-success');
+  assert.equal(ui.requestStatusBadge({status: 500, failed: true}).className, 'badge badge-danger');
+  assert.equal(ui.requestStatusBadge({status: 0, failed: true}).textContent, '未转发');
+}
+
+function modelLines(picker) {
+  return picker.wrapper.querySelectorAll('.model-line').map(line => ({
+    box: line.children[0], name: line.querySelector('.model-exposed'), target: line.querySelector('.model-target')
+  }));
+}
+
+function editInput(input, value) {
+  input.value = value; input.listeners.input();
+}
+
+function pickerValues(picker) {
+  return plain(Object.fromEntries(picker.fields.map(field => [field.name, field.read()])));
+}
+
+async function listModels(harness, models) {
+  harness.picker.wrapper.querySelector('.picker-toolbar').children[0].click();
+  assert.equal(harness.requests.at(-1).url, '/gateway/management/upstreams/models');
+  harness.requests.at(-1).respond(200, { models });
+  await new Promise(resolve => setImmediate(resolve));
+}
+
+function testModelNamesAreEditable() {
+  const { picker } = modelPicker({
+    models: ['deepseek-v4.1-flash', 'gpt-4.1'],
+    model_mapping: { 'deepseek-v4.1-flash': 'cn:deepseek-v4.1-flash' }
+  });
+  let [deepseek, gpt] = modelLines(picker);
+  assert.equal(deepseek.name.tagName, 'input');
+  editInput(deepseek.name, ' Public-DeepSeek ');
+  editInput(gpt.name, 'public-gpt');
+  assert.equal(gpt.target.value, 'gpt-4.1', 'renaming an unmapped model preserves the upstream name');
+  editInput(gpt.target, ' provider/gpt-4.1-latest ');
+  assert.deepEqual(pickerValues(picker), {
+    models: ['public-deepseek', 'public-gpt'],
+    model_mapping: { 'public-deepseek': 'cn:deepseek-v4.1-flash', 'public-gpt': 'provider/gpt-4.1-latest' }
+  });
+  const filter = picker.wrapper.querySelector('.filter-input');
+  editInput(filter, 'cn:deepseek');
+  assert.equal(modelLines(picker).length, 1, 'the upstream name remains searchable after renaming');
+  picker.wrapper.querySelector('.picker-bulk').children[1].click();
+  assert.deepEqual(pickerValues(picker).models, ['public-gpt'], 'bulk selection stays scoped to visible rows');
+  editInput(filter, '');
+  picker.wrapper.querySelector('.picker-bulk').children[0].click();
+  [deepseek, gpt] = modelLines(picker);
+  assert.equal(deepseek.name.value, 'public-deepseek', 'a repaint preserves the edited name');
+  editInput(gpt.name, 'channel/PUBLIC-DEEPSEEK:free');
+  assert.throws(() => pickerValues(picker), error => /重复/.test(error.message));
+  editInput(gpt.name, '   ');
+  assert.throws(() => pickerValues(picker), error => /不能为空/.test(error.message));
+  gpt.box.checked = false; gpt.box.listeners.change();
+  assert.deepEqual(pickerValues(picker), {
+    models: ['public-deepseek'], model_mapping: { 'public-deepseek': 'cn:deepseek-v4.1-flash' }
+  });
+}
+
+function testManualModelAcceptsBothNames() {
+  const { picker } = modelPicker(null);
+  const [name, target, add] = picker.wrapper.querySelector('.picker-manual').children;
+  name.value = ' Public-Model '; target.value = ' cn:Actual-Model ';
+  const enter = event('Enter'); target.listeners.keydown(enter);
+  assert.equal(enter.prevented, true);
+  assert.deepEqual(pickerValues(picker), {
+    models: ['public-model'], model_mapping: { 'public-model': 'cn:Actual-Model' }
+  });
+  assert.equal(name.value, ''); assert.equal(target.value, '');
+  assert.doesNotMatch(picker.wrapper.textContent, /上游另有 public-model/, 'an alias is not an upstream spelling');
+  editInput(modelLines(picker)[0].name, 'renamed-model');
+  name.value = 'public-model'; target.value = 'another-model'; add.click();
+  assert.deepEqual(pickerValues(picker), {
+    models: ['public-model', 'renamed-model'],
+    model_mapping: { 'public-model': 'another-model', 'renamed-model': 'cn:Actual-Model' }
+  });
+  name.value = 'channel/DeepSeek:free';
+  name.listeners.keydown(event('Enter'));
+  assert.equal(pickerValues(picker).model_mapping.deepseek, 'channel/DeepSeek:free',
+    'omitting the upstream name keeps the existing normalization behavior');
+}
+
+async function testModelListingPreservesAliases() {
+  const harness = modelPicker(null);
+  const { picker } = harness;
+  await listModels(harness, ['cn:deepseek-v4.1-flash', 'global:deepseek-v4.1-flash', 'gpt-4.1']);
+  assert.equal(modelLines(picker).length, 2, 'channel groups share a model');
+  assert.deepEqual(pickerValues(picker).models, [], 'newly fetched models start unchecked');
+  const deepseek = modelLines(picker)[0];
+  editInput(deepseek.name, 'public-deepseek');
+  deepseek.box.checked = true; deepseek.box.listeners.change();
+  await listModels(harness, ['global:deepseek-v4.1-flash', 'gpt-4.1', 'new-model']);
+  assert.equal(modelLines(picker).length, 3, 'refresh does not add a second row for the renamed model');
+  assert.deepEqual(pickerValues(picker), {
+    models: ['public-deepseek'], model_mapping: { 'public-deepseek': 'global:deepseek-v4.1-flash' }
+  });
+  await listModels(harness, ['gpt-4.1']);
+  assert.deepEqual(pickerValues(picker).models, [], 'missing upstream models are deselected');
+  assert.match(picker.wrapper.textContent, /上游未列出/);
+  await listModels(harness, ['cn:deepseek-v4.1-flash', 'gpt-4.1']);
+  const values = pickerValues(picker);
+  assert.deepEqual(values.models, ['public-deepseek'], 'a returning model restores its alias and selection');
+  const reopened = modelPicker(values);
+  await listModels(reopened, ['global:deepseek-v4.1-flash']);
+  assert.deepEqual(pickerValues(reopened.picker), {
+    models: ['public-deepseek'], model_mapping: { 'public-deepseek': 'global:deepseek-v4.1-flash' }
+  }, 'saved aliases are matched to their upstream model when reopened');
+}
+
 // The circuit table is the reporter of the blank-column bug: every recorded
 // circuit has to name something in its line column, including the ones that
 // outlived their line.
@@ -326,7 +503,12 @@ function testBreakerTable() {
   await testSweep();
   await testChannelProbeFailure();
   testHelpAndEditor();
+  testModelNamesAreEditable();
+  testManualModelAcceptsBothNames();
+  await testModelListingPreservesAliases();
+  testRequestPager();
+  testRequestFailureBadges();
   testBreakerHistory();
   testBreakerTable();
-  console.log('console behavior tests passed (probes, help/editor, breaker table, breaker history)');
+  console.log('console behavior tests passed (probes, help/editor, model picker, request pager/status, breaker table, breaker history)');
 })().catch(error => { console.error(error); process.exitCode = 1; });

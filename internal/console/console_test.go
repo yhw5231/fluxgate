@@ -564,6 +564,10 @@ func TestConsoleCarriesTheManagementViewsAndEditor(t *testing.T) {
 		`id="requests-failed"`,
 		`id="requests-model"`,
 		`id="requests-clear"`,
+		`id="requests-first"`,
+		`id="requests-prev"`,
+		`id="requests-next"`,
+		`id="requests-last"`,
 	} {
 		if !strings.Contains(page, wanted) {
 			t.Errorf("console is missing %q", wanted)
@@ -926,8 +930,9 @@ func TestConsoleRebuildsTheModelListOnEveryFetch(t *testing.T) {
 		"function applyListing(",
 		"function refreshEntry(",
 		"var listing = applyListing(models)",
-		// 上游现在的写法覆盖旧的，除非「上游模型名」是手写的另一个模型。
-		"canonicalModelName(entry.target) === entry.name",
+		// 刷新按实际的上游模型匹配，保留客户端使用的别名。
+		"canonicalModelName(entry.target || entry.name)",
+		"canonicalModelName(entry.target) === canonicalModelName(entry.listed)",
 		// 上游新增的模型按未勾选处理，上游不再提供的取消勾选并标出。
 		"addModel(spelling, false, '')",
 		"entry.checked = false",

@@ -326,8 +326,75 @@ func TestRequestLogPagesAndCounts(t *testing.T) {
 	}
 }
 
-// A gateway that keeps no log answers the view with a reason rather than an empty
-// list, so the console can say why there is nothing to show.
+// Filtering and counting use the same failure definition as the record's flag,
+// including non-200 statuses below 400 and errors returned with status 200.
+func TestRequestLogFailureFilterIncludesEveryNon200Status(t *testing.T) {
+	server, persistent := requestLogServer(t, allowTestAuthentication())
+	cases := []struct {
+		id     string
+		status int
+		code   string
+		failed bool
+	}{
+		{"ok", 200, "", false},
+		{"blank-error", 200, "   ", false},
+		{"wrong-answer", 200, "wrong_answer", true},
+		{"missing", 0, "", true},
+		{"interim", 101, "", true},
+		{"created", 201, "", true},
+		{"no-content", 204, "", true},
+		{"partial", 206, "", true},
+		{"redirect", 302, "", true},
+		{"not-modified", 304, "", true},
+		{"bad", 400, "", true},
+		{"unavailable", 503, "", true},
+	}
+	wantFailed := make(map[string]bool, len(cases))
+	for _, testCase := range cases {
+		wantFailed[testCase.id] = testCase.failed
+		err := persistent.AppendRequestRecord(context.Background(), domain.RequestRecord{
+			RequestID: testCase.id, Model: "gpt-4.1", Status: testCase.status, ErrorCode: testCase.code,
+		}, 0)
+		if err != nil {
+			t.Fatalf("append %s: %v", testCase.id, err)
+		}
+	}
+	all := callManagement(server, http.MethodGet, "/management/requests", "management-secret", nil)
+	if all.status != http.StatusOK {
+		t.Fatalf("status = %d, body = %v", all.status, all.body)
+	}
+	records := all.body["requests"].([]any)
+	if len(records) != len(cases) {
+		t.Fatalf("records = %d, want %d", len(records), len(cases))
+	}
+	for _, value := range records {
+		record := value.(map[string]any)
+		if want := wantFailed[record["request_id"].(string)]; record["failed"] != want {
+			t.Errorf("request %s: failed = %v, want %v", record["request_id"], record["failed"], want)
+		}
+	}
+	wantIDs := []string{"unavailable", "bad", "not-modified", "redirect", "partial", "no-content", "created", "interim", "missing", "wrong-answer"}
+	for offset := 0; offset < len(wantIDs); offset += 3 {
+		path := fmt.Sprintf("/management/requests?failed=1&model=GPT-4.1&limit=3&offset=%d", offset)
+		page := callManagement(server, http.MethodGet, path, "management-secret", nil)
+		if page.status != http.StatusOK || page.body["total"] != float64(len(wantIDs)) {
+			t.Fatalf("offset %d: status = %d, body = %v", offset, page.status, page.body)
+		}
+		records := page.body["requests"].([]any)
+		wantCount := min(3, len(wantIDs)-offset)
+		if len(records) != wantCount {
+			t.Fatalf("offset %d: records = %d, want %d", offset, len(records), wantCount)
+		}
+		for index, value := range records {
+			record := value.(map[string]any)
+			if record["request_id"] != wantIDs[offset+index] || record["failed"] != true {
+				t.Errorf("offset %d record %d = %v, want failure %s", offset, index, record, wantIDs[offset+index])
+			}
+		}
+	}
+}
+
+// A gateway that keeps no log explains why records are unavailable.
 func TestRequestLogUnavailableWithoutARecorder(t *testing.T) {
 	server := &Server{ManagementToken: "management-secret"}
 	response := callManagement(server, http.MethodGet, "/management/requests", "management-secret", nil)

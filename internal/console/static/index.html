@@ -533,13 +533,15 @@
         </header>
         <p class="panel-help">网关服务过的每个请求都记在这里，包括网关自己的<strong>账号探测</strong>：结果、走的哪条线路、上游返回的原文，以及每一次尝试的耗时。线路只记真正发过请求的线路，被熔断（冷却）跳过的线路不在其中。客户端只拿到状态码和错误码，<strong>上游到底说了什么只在这里</strong>，所以排查报错从这里开始。点开一行能看到每次尝试的明细和完整的上游返回，展开后的「复制详情」把整段记录复制出来。</p>
         <div class="panel-toolbar">
-          <button id="requests-failed" class="btn btn-ghost btn-small" type="button" aria-pressed="false">只看失败</button>
+          <button id="requests-failed" class="btn btn-ghost btn-small" type="button" aria-pressed="false" title="状态码非 200，或记录了错误的请求">只看失败</button>
           <input id="requests-model" class="filter-input" type="search" placeholder="按模型筛选…" aria-label="按模型筛选">
           <span class="panel-note" data-retention></span>
           <span class="pager">
+            <button id="requests-first" class="btn btn-ghost btn-small" type="button">首页</button>
             <button id="requests-prev" class="btn btn-ghost btn-small" type="button">上一页</button>
             <span class="pager-note" data-page-note></span>
             <button id="requests-next" class="btn btn-ghost btn-small" type="button">下一页</button>
+            <button id="requests-last" class="btn btn-ghost btn-small" type="button">末页</button>
           </span>
           <button id="requests-clear" class="btn btn-ghost btn-small" type="button">清空记录</button>
         </div>

@@ -697,12 +697,12 @@ type RequestRecord struct {
 	Source string
 }
 
-// Failed reports whether the record describes a request that was not served. A
+// Failed reports whether the request ended with a status other than 200. A
 // record that carries an error code is a failure too, even when the status alone
 // would not say so: a probe whose upstream answered 200 with the wrong result is
 // exactly that case.
 func (r RequestRecord) Failed() bool {
-	return r.Status == 0 || r.Status >= 400 || strings.TrimSpace(r.ErrorCode) != ""
+	return r.Status != 200 || strings.TrimSpace(r.ErrorCode) != ""
 }
 
 // Failure captures a failed upstream attempt without exposing it to the downstream client.
