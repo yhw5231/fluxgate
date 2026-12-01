@@ -92,7 +92,7 @@
     // read on its own so a usage refresh never waits on the configuration.
     usage: { window: '7d', summary: null, error: null },
     // probes holds the lines a probe could ask, and what the probes found.
-    probes: { targets: [], runs: [], total: 0, retention: null, policy: null, error: null, running: false, sites: {} },
+    probes: { targets: [], runs: [], total: 0, retention: null, policy: null, error: null, running: false, sites: {}, channels: {} },
     // poolLeases holds the leases the gateway holds from its pools.
     poolLeases: { assignments: [], pools: [], sites: {}, error: null },
     // revealedKeys holds the client keys an operator asked to see, by row id.
@@ -1075,7 +1075,7 @@
       return wrapper;
     }
     wrapper.appendChild(element('p', 'detail-note',
-      '共 ' + lines.length + ' 条线路，每个密钥一条。这个上游的冷却模式是' +
+      '共 ' + lines.length + ' 条模型线路，每个模型按密钥分别建立线路。这个上游的冷却模式是' +
       cdModeLabel(row.key_cd_mode) + '：' +
       (row.key_cd_mode === 'key_model_cooldown'
         ? '密钥只在失败的那个模型上退出，其他模型照常使用。'
@@ -1086,6 +1086,8 @@
           (upstreamKeyConcurrency(row) === 1 ? '，也就是说一个密钥同一时间只处理一个，其余请求排队等它空出来。' : '。')
         : '密钥并发没有设置：每个密钥同时处理多少个请求都不受网关限制。')));
     wrapper.appendChild(lineDetailTable(lines, LINE_LEADING_MODEL));
+    wrapper.appendChild(element('p', 'detail-note',
+      '点击「检测模型」可使用对应密钥检查该模型；「检测」和「检测全部」会检查每个模型的线路。停用或冷却不影响手动检测，检测不会改变线路状态。'));
     return wrapper;
   }
 
@@ -1672,8 +1674,10 @@
     upstream_probe_failed: '获取模型失败，请检查 API 地址和密钥。',
     upstream_unreachable: '无法连接该上游。',
     invalid_probe: '检测参数无效，请刷新上游列表后重试。',
-    unknown_site: '这个上游没有可检测的线路：线路已停用，或没有能发给上游的模型名。',
+    unknown_site: '这个上游没有可检测的线路：缺少密钥，或没有能发给上游的具体模型名。',
+    unknown_channel: '这条线路已不存在，或缺少可用于检测的密钥和具体模型名。',
     probe_timeout: '检测超时，请稍后重试；已完成的结果可在「探测」页查看。',
+    unknown_circuit: '这条冷却记录已不存在，请刷新后重试。',
     breakers_not_supported: '本网关没有可恢复的熔断记录。'
   };
 
@@ -2108,9 +2112,12 @@
       var owner = siteID > 0 ? (upstreamNameOf(siteID, entry.site_name) || '上游#' + siteID) : '';
       var historical = element('span', 'cell-muted',
         owner ? owner + '（历史线路）' : '未关联线路（历史记录）');
-      historical.title = owner
+      var historyDescription = owner
         ? '这条记录对应的密钥已不再属于任何线路（可能已更换或上游已删除），所以只能标出它原来的上游；用「全部恢复」可以清除这条历史记录。'
         : '这条记录没有可关联的线路或上游；用「全部恢复」可以清除历史记录。';
+      historical.title = entry.circuit_id
+        ? historyDescription.replace(/用「全部恢复」可以清除.*$/, '点击「恢复」可单独清除这条历史记录。')
+        : historyDescription;
       return historical;
     }
     var node = element('span', 'cell-strong', names.join('、'));
@@ -2130,14 +2137,8 @@
     return row ? text(row.name, '') : '';
   }
 
-  /* resetBreaker clears one recorded circuit, by the identifiers the breaker
-   * filed it under.
-   *
-   * A circuit filed under a line is named by that line. One filed under a
-   * credential is named by the upstream it belongs to instead: the credential
-   * itself never reaches the browser, and a key string can be an account of two
-   * upstreams, so the upstream is the narrowest thing the browser can address
-   * that still covers the circuit. */
+  /* resetBreaker clears the exact recorded circuit using its opaque identifier,
+   * including credential-scoped and historical records, without exposing keys. */
   function resetBreaker(entry, button) {
     var target = breakerResetTarget(entry);
     if (!target) {
@@ -2163,11 +2164,11 @@
   /* breakerResetTarget renders the request that clears one recorded circuit the
    * way the gateway addresses one, or null when the browser cannot address it. */
   function breakerResetTarget(entry) {
+    if (entry.circuit_id) {
+      return { scope: 'circuit', circuit_id: entry.circuit_id };
+    }
     if (entry.channel_id) {
       return { scope: 'channel', channel_id: entry.channel_id, model: entry.model || '' };
-    }
-    if (number(entry.site_id) > 0) {
-      return { scope: 'site', site_id: number(entry.site_id) };
     }
     return null;
   }
@@ -2645,6 +2646,15 @@
 
     var actionCell = document.createElement('td');
     actionCell.className = 'actions';
+    if (leading === LINE_LEADING_MODEL) {
+      var detect = busyButton('btn btn-ghost btn-small', '检测模型');
+      detect.title = '使用这条线路的密钥检测该模型，停用或冷却不影响检测；结果可在「探测」页查看。';
+      detect.setAttribute('data-probe-channel', line.id);
+      detect.setAttribute('data-probe-label', '检测模型');
+      setSubmitting(detect, Boolean(state.probes.channels[line.id]), '检测模型');
+      detect.addEventListener('click', function () { return probeChannelNow(line.id, detect); });
+      actionCell.appendChild(detect);
+    }
     if (status.tripped) {
       var restore = busyButton('btn btn-ghost btn-small', '清除冷却');
       restore.title = '清除这条线路的熔断记录，下一个请求会重新尝试它';
@@ -2741,32 +2751,40 @@
     }
   }
 
-  /* resetLines clears the circuits that hold lines out of rotation — one line from
-   * the key table, every line of an upstream or of a model from the row above it.
-   * A line is named by its channel; which circuits those are is the gateway's to
-   * know, because the key they may be filed under never reaches the browser. */
+  /* resetLines clears the recorded circuits reported for these lines. Shared
+   * circuits are submitted once, using an opaque ID that keeps keys private. */
   function resetLines(lines, button) {
-    var targets = (lines || []).filter(function (line) { return lineStatus(line).tripped; });
+    var seen = Object.create(null);
+    var targets = (lines || []).filter(function (line) {
+      if (!lineStatus(line).tripped) { return false; }
+      var key = line.state && line.state.circuit_id
+        ? line.state.circuit_id : line.id + '\u0000' + ((line.state && line.state.model) || line.model);
+      if (seen[key]) { return false; }
+      seen[key] = true;
+      return true;
+    });
     if (targets.length === 0) { return; }
     setSubmitting(button, true, '清除冷却');
     var cleared = 0;
     var failed = null;
-    // One request per line, in sequence: the console has no batch endpoint, and a
-    // handful of lines per upstream is not worth one.
+    // Send one request per distinct circuit, in sequence.
     var chain = Promise.resolve();
     targets.forEach(function (line) {
       chain = chain.then(function () {
-        return post('/management/breakers/reset', {
-          scope: 'channel',
-          channel_id: line.id,
-          model: (line.state && line.state.model) || line.model
-        }).then(function (result) {
+        var target = line.state && line.state.circuit_id
+          ? { scope: 'circuit', circuit_id: line.state.circuit_id }
+          : {
+            scope: 'channel',
+            channel_id: line.id,
+            model: (line.state && line.state.model) || line.model
+          };
+        return post('/management/breakers/reset', target).then(function (result) {
           if (result.ok) { cleared += 1; return; }
           if (!failed) { failed = result; }
         });
       });
     });
-    chain.then(function () {
+    return chain.then(function () {
       setSubmitting(button, false, '清除冷却');
       if (failed) {
         if (failed.status === 401) { showAuth('登录状态已失效，请重新登录后继续。'); return; }
@@ -2774,7 +2792,7 @@
         if (cleared > 0) { refresh(); }
         return;
       }
-      showNotice('已清除 ' + cleared + ' 条线路的冷却，下一个请求会重新尝试它们。');
+      showNotice('已清除 ' + cleared + ' 项冷却记录，下一个请求会重新尝试对应线路。');
       refresh();
     }).catch(function (err) {
       setSubmitting(button, false, '清除冷却');
@@ -3213,9 +3231,10 @@
 
       var actions = document.createElement('td');
       actions.className = 'actions';
-      var button = element('button', 'btn btn-ghost btn-small', '再探测');
+      var button = busyButton('btn btn-ghost btn-small', '再探测');
       button.type = 'button';
       button.setAttribute('data-probe-channel', target.channel_id || '');
+      setSubmitting(button, Boolean(state.probes.channels[target.channel_id]), '再探测');
       if (!target.channel_id) { button.disabled = true; }
       actions.appendChild(button);
       row.appendChild(actions);
@@ -3271,9 +3290,10 @@
 
       var actions = document.createElement('td');
       actions.className = 'actions';
-      var button = element('button', 'btn btn-ghost btn-small', '再探测');
+      var button = busyButton('btn btn-ghost btn-small', '再探测');
       button.type = 'button';
       button.setAttribute('data-probe-channel', run.channel_id || '');
+      setSubmitting(button, Boolean(state.probes.channels[run.channel_id]), '再探测');
       if (!run.channel_id) { button.disabled = true; }
       actions.appendChild(button);
       row.appendChild(actions);
@@ -3356,11 +3376,22 @@
     });
   }
 
+  function setChannelProbeSubmitting(channelID, button, submitting) {
+    if (submitting) { state.probes.channels[channelID] = true; }
+    else { delete state.probes.channels[channelID]; }
+    setSubmitting(button, submitting, button.getAttribute('data-probe-label') || '再探测');
+    document.querySelectorAll('[data-probe-channel]').forEach(function (current) {
+      if (current.getAttribute('data-probe-channel') === channelID) {
+        setSubmitting(current, submitting, current.getAttribute('data-probe-label') || '再探测');
+      }
+    });
+  }
+
   function probeChannelNow(channelID, button) {
-    if (!channelID || button.disabled) { return; }
-    setSubmitting(button, true, '再探测');
+    if (!channelID || button.disabled || state.probes.channels[channelID]) { return; }
+    setChannelProbeSubmitting(channelID, button, true);
     return post('/management/probes/run', { channel_id: channelID }).then(function (result) {
-      setSubmitting(button, false, '再探测');
+      setChannelProbeSubmitting(channelID, button, false);
       if (result.status === 401) {
         showAuth('登录状态已失效，请重新登录后继续。');
         return;
@@ -3368,13 +3399,15 @@
       if (result.ok) {
         var probes = (result.body && result.body.probes) || [];
         var healthy = probes.filter(function (entry) { return entry && entry.ok; }).length;
-        showNotice('探测完成：' + healthy + ' / ' + probes.length + ' 条线路正常。');
+        var subject = probes.length === 1 && probes[0] && probes[0].model
+          ? '模型「' + probes[0].model + '」检测完成：' : '探测完成：';
+        showNotice(subject + healthy + ' / ' + probes.length + ' 条线路正常；结果可在「探测」页查看。');
         refresh();
         return;
       }
       showBanner('探测失败', errorMessage(result.body, '无法探测这条线路。'));
     }).catch(function (err) {
-      setSubmitting(button, false, '再探测');
+      setChannelProbeSubmitting(channelID, button, false);
       showBanner('无法连接网关', String(err && err.message ? err.message : err));
     });
   }
@@ -4301,7 +4334,7 @@
 
     if (metadata.actions.indexOf('detect') !== -1) {
       var detect = busyButton('btn btn-ghost btn-small', '检测');
-      detect.title = '检测这个上游的全部可探测线路，结果可在「探测」页查看。';
+      detect.title = '检测这个上游每个模型的全部密钥线路，包含停用或冷却的线路；结果可在「探测」页查看。';
       detect.setAttribute('data-probe-site', row.id);
       setSubmitting(detect, Boolean(state.probes.sites[Number(row.id)]), '检测');
       detect.addEventListener('click', function () { probeUpstreamNow(row, detect); });

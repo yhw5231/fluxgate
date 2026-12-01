@@ -152,10 +152,9 @@ func TestSnapshotReportsALineItsConfigurationDisables(t *testing.T) {
 	}
 }
 
-// A line can be held by more than one circuit at once, and the view reports the
-// one that releases last. A key-and-model line is the case: a pattern route is
-// asked for many model names, and each of them reaches the same line.
-func TestSnapshotReportsTheCircuitThatHoldsALineLongest(t *testing.T) {
+// Exact-model lines report only their own upstream model's circuit, even when
+// another model using the same credential has a longer cooldown.
+func TestSnapshotReportsOnlyTheLinesOwnModelCircuit(t *testing.T) {
 	server, _ := managementServer(t)
 	siteID := addUpstream(t, server, "alpha", "gpt-4o", "sk-alpha-key")
 	setCooldownMode(t, server, siteID, "key_model_cooldown")
@@ -171,11 +170,11 @@ func TestSnapshotReportsTheCircuitThatHoldsALineLongest(t *testing.T) {
 	if state["scope"] != "key_model" {
 		t.Errorf("scope = %v, want the circuit that releases last", state["scope"])
 	}
-	if state["cooldown_level"] != float64(3) {
-		t.Errorf("cooldown_level = %v, want 3", state["cooldown_level"])
+	if state["cooldown_level"] != float64(0) {
+		t.Errorf("cooldown_level = %v, want this model's own level", state["cooldown_level"])
 	}
-	if deadline, _ := state["blocked_until"].(string); deadline != later.Format(time.RFC3339Nano) {
-		t.Errorf("blocked_until = %q, want %v", deadline, later.Format(time.RFC3339Nano))
+	if deadline, _ := state["blocked_until"].(string); deadline != sooner.Format(time.RFC3339Nano) {
+		t.Errorf("blocked_until = %q, want %v", deadline, sooner.Format(time.RFC3339Nano))
 	}
 }
 
@@ -227,11 +226,12 @@ func TestSnapshotIgnoresACircuitTheLinesModeDoesNotName(t *testing.T) {
 	}
 }
 
-// Clearing a line clears every circuit that can hold it, so an operator who has
-// fixed an upstream does not have to know which circuit the failure landed in.
-func TestBreakerResetClearsEveryCircuitOfALine(t *testing.T) {
+// A model line clears its own current circuit without touching sibling models
+// or stale circuits from a different cooldown mode.
+func TestBreakerResetClearsOnlyTheLinesModelCircuit(t *testing.T) {
 	server, _ := managementServer(t)
 	siteID := addUpstream(t, server, "alpha", "gpt-4o", "sk-alpha-key")
+	setCooldownMode(t, server, siteID, "key_model_cooldown")
 	channelID, _ := snapshotChannelByName(t, server, "alpha")["id"].(string)
 
 	resetter := &recordingReset{}
@@ -249,10 +249,7 @@ func TestBreakerResetClearsEveryCircuitOfALine(t *testing.T) {
 	}
 
 	want := []breaker.Scope{
-		{ChannelID: channelID},
-		{SiteID: siteID, KeyID: "sk-alpha-key"},
 		{SiteID: siteID, KeyID: "sk-alpha-key", Model: "gpt-4o"},
-		{SiteID: siteID, KeyID: "sk-alpha-key", Model: "gpt-4o-mini"},
 	}
 	if len(resetter.cleared) != len(want) {
 		t.Fatalf("cleared = %v, want %v", resetter.cleared, want)

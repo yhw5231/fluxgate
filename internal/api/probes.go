@@ -32,17 +32,17 @@ import (
 // ProbeService runs probes and reads their record. It is satisfied by the probe
 // service the process starts; a gateway assembled without one answers 503.
 type ProbeService interface {
-	// ProbeAll probes every eligible line, synchronously, and answers what it
-	// found.
+	// ProbeAll checks every configured model/key line, synchronously, and answers
+	// what it found, including lines that are disabled or cooling down.
 	ProbeAll(ctx context.Context) []probe.Result
 	// ProbeAllAsync starts the same sweep in the background and reports whether it
 	// started.
 	ProbeAllAsync(ctx context.Context) bool
-	// ProbeChannel probes every line of one upstream.
+	// ProbeChannel checks one configured model/key line.
 	ProbeChannel(ctx context.Context, channelID string) []probe.Result
 	// ProbeSite probes every probeable line of one upstream, which is what the
 	// 涓婃父 view's 妫€娴?action asks for: one check per key of the upstream the
-	// operator named, rather than one per line of the whole gateway.
+	// operator named, covering each configured model/key line.
 	ProbeSite(ctx context.Context, siteID int64) []probe.Result
 	// Targets reports the lines that could be probed now, with the newest result
 	// recorded for each.
@@ -144,9 +144,9 @@ func (s *Server) handleProbeRun(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		// One upstream is checked while the operator waits: it is one small request
-		// per key, and its answer is what they clicked for. The upstream is named
-		// rather than its lines, so the console does not have to know which channel
-		// ids belong to the row it is looking at.
+		// per model/key line, and its answer is what they clicked for. The upstream
+		// is named rather than its lines, so the console does not have to know which
+		// channel ids belong to the row it is looking at.
 		ctx, cancel := context.WithTimeout(r.Context(), manualProbeTimeout)
 		defer cancel()
 		results := s.Probes.ProbeSite(ctx, siteID)
@@ -156,12 +156,10 @@ func (s *Server) handleProbeRun(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if len(results) == 0 {
-			// The upstream holds no line a probe can ask: every key it has is
-			// disabled, its routes are off, or no model name its upstream knows can
-			// be sent. That is a different condition from a failed check, and the
-			// console says so rather than reporting a healthy answer.
+			// A credential and a concrete model are required; routing state does
+			// not prevent an operator from checking a configured line.
 			writeError(w, http.StatusNotFound, "unknown_site",
-				"no enabled line of that upstream can be probed")
+				"no line of that upstream has a credential and concrete model to probe")
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"probes": results})
@@ -176,7 +174,7 @@ func (s *Server) handleProbeRun(w http.ResponseWriter, r *http.Request) {
 		results := s.Probes.ProbeChannel(ctx, channelID)
 		if len(results) == 0 {
 			writeError(w, http.StatusNotFound, "unknown_channel",
-				"no enabled line matches that channel id")
+				"no probeable line matches that channel id")
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"probes": results})

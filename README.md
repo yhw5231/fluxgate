@@ -820,22 +820,25 @@ unlimited.
 The tables themselves remain addressable one by one for a detail the form
 does not show, such as a forced endpoint or a per-key proxy.
 
-`PUT /management/policy` stores runtime policy overrides, and `POST
-/management/breakers/reset` clears recorded circuits: `scope: "all"` clears every one,
-while a `channel` scope naming a `channel_id` clears every circuit that can hold that
-line out of rotation — the line's own, the circuit shared by every line presenting the
-same credential in that line's own upstream, and that credential's per-model circuits —
-because bringing one line back is what an operator means and which circuit filed the
-failure is the gateway's to know. A `site` scope naming a `site_id` does the same for
-every line of one upstream, which is how a circuit the browser cannot name — one filed
-under a credential, which never leaves the gateway — is still recovered from the
-console. It also clears that upstream's circuits whose credential no line presents any
-more, which is what a 恢复 on a historical row on 概览 sends: the record is about that
-upstream even though the line it was recorded on is gone. A legacy circuit filed under
-a credential with no upstream belongs to every upstream holding that key, so a `site`
-scope leaves it alone; `all` or a `key` scope clears it. The `key` and `key_model`
-scopes stay available for automation: they name the credential itself, in every
-upstream that holds it, or in the one their optional `site_id` names.
+`PUT /management/policy` stores runtime policy overrides. `POST
+/management/breakers/reset` clears recorded circuits using these scopes:
+
+- `all` clears every recorded circuit. An empty JSON object retains the same behavior.
+- `circuit` with the opaque `circuit_id` from the snapshot clears exactly one record,
+  including a historical record, without exposing its credential. The console uses
+  this for individual recovery and deduplicates shared circuits in a batch.
+- `channel` with a `channel_id` clears the circuit for that line's current breaker
+  mode. In `key_model_cooldown` mode it clears only the actual upstream model's
+  circuit; an optional `model` can name that model or its routed alias. A pattern
+  line without a model clears only recorded models that it serves.
+- `site` with a `site_id` clears all circuits belonging to that upstream, including
+  historical credentials. Legacy credential circuits without a site are left alone.
+- `key` and `key_model` remain available for automation: they name the credential
+  itself, optionally narrowed to an upstream by `site_id`. `key_model` also requires
+  the actual upstream `model` and leaves sibling models untouched.
+
+A targeted reset that matches nothing never becomes a global reset. A stale
+`circuit_id` returns `unknown_circuit` so the client can refresh its snapshot.
 `POST /management/upstreams/models` asks an upstream for its model
 list: the body carries the `url`, one `key`, the `proxy_url`, and any `headers` from the
 form before it is saved, or an `id` and a masked key so the gateway probes with the key
@@ -1061,13 +1064,18 @@ each with its model and its newest result), `retention`, and `policy`.
 
 `POST /management/probes/run` asks for a check now. With `{"channel_id": "12"}` it
 probes that line and answers with the results; with `{"site_id": 3}` it probes every
-probeable line of that upstream in one batch and answers the same way, which is what
-the 检测 button on 上游 sends — the upstream is named rather than its lines, so the
+configured model/key line of that upstream in one batch and answers the same way.
+This is what the 检测 button on 上游 sends — the upstream is named rather than its lines, so the
 browser does not have to know which channel ids belong to the row it shows. An
 upstream with no probeable line answers `404 unknown_site`, which the console words as
-"no line to check" rather than as a failed check. With no body it starts a sweep of
-every eligible line in the background — a sweep can take long enough that holding
-the request open would look like a hang — and answers `202 accepted`. A sweep
+"no line to check" rather than as a failed check. Expand an upstream and click
+检测模型 beside a model/key line to check that specific model using that key.
+Manual checks include disabled routes, upstreams, keys and lines, as well as cooling
+or tripped circuits; they require a credential and a concrete upstream model name
+and never change routing or circuit state. Automatic probes still use enabled lines
+and check one model per credential. With no body it starts a sweep of every
+configured model/key line in the background — a sweep can take long enough that
+holding the request open would look like a hang — and answers `202 accepted`. A sweep
 already running is refused with `409 probe_in_progress` rather than queued, so a
 second click does not spend the operator's quota twice. `DELETE /management/probes`
 empties the record.

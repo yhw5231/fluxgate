@@ -46,6 +46,14 @@ func (l *lineSource) Lines() []probe.Line {
 	return probeLines(l.configuration)
 }
 
+// ManualLines includes every configured model and credential, even when routing
+// has been switched off. Operators must be able to verify a line before enabling it.
+func (l *lineSource) ManualLines() []probe.Line {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	return configuredProbeLines(l.configuration, true)
+}
+
 // probeLines builds one probe target per upstream credential.
 //
 // A probe is a question about an account, not about a model: one key serving
@@ -54,17 +62,26 @@ func (l *lineSource) Lines() []probe.Line {
 // that credential appears on is kept, together with the first model whose name
 // can be sent to the upstream.
 func probeLines(configuration store.Configuration) []probe.Line {
+	return configuredProbeLines(configuration, false)
+}
+
+func configuredProbeLines(configuration store.Configuration, manual bool) []probe.Line {
 	seen := make(map[string]bool, len(configuration.Channels))
 	lines := make([]probe.Line, 0, len(configuration.Channels))
 	for _, route := range configuration.Routes {
-		if !route.Enabled {
+		if !manual && !route.Enabled {
 			continue
 		}
 		for _, channel := range route.Channels {
-			if !channel.Enabled || strings.TrimSpace(channel.APIKey) == "" {
+			if (!manual && !channel.Enabled) || strings.TrimSpace(channel.APIKey) == "" {
 				continue
 			}
 			key := fmt.Sprintf("%d\x00%s", channel.SiteID, channel.APIKey)
+			if manual {
+				// Keep each model's channel addressable instead of collapsing all
+				// models served by the same credential into its first route.
+				key = channel.ID
+			}
 			if seen[key] {
 				continue
 			}

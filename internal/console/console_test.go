@@ -1041,16 +1041,14 @@ func TestConsoleCarriesThePerKeyConcurrencySetting(t *testing.T) {
 	}
 }
 
-// 概览里的熔断记录按线路或按密钥归档。按线路归档的用它自己的 id 恢复；按密钥归档的
-// 记录里没有密钥（密钥只在网关里），所以按它所属的上游恢复——上游是浏览器能指到的、
-// 又覆盖这条 circuit 的最小单位，同一个密钥串挂在两个上游时也不会误清另一个。
+// 概览通过不包含密钥的 circuit_id 精确恢复一条记录，历史记录也不扩大到整个上游。
 func TestConsoleRecoversACircuitItCannotName(t *testing.T) {
 	script := consoleScript(t)
 
 	for _, wanted := range []string{
 		"function breakerResetTarget(",
 		"scope: 'channel', channel_id: entry.channel_id",
-		"scope: 'site', site_id: number(entry.site_id)",
+		"scope: 'circuit', circuit_id: entry.circuit_id",
 		"post('/management/breakers/reset', target)",
 	} {
 		if !strings.Contains(script, wanted) {

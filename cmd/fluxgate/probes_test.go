@@ -1,11 +1,95 @@
 package main
 
 import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
 	"testing"
 
 	"github.com/yhw5231/fluxgate/internal/domain"
+	"github.com/yhw5231/fluxgate/internal/probe"
 	"github.com/yhw5231/fluxgate/internal/store"
 )
+
+func TestManualProbesCheckDisabledModelsWithTheirOwnCredentials(t *testing.T) {
+	type request struct {
+		Model string `json:"model"`
+		Auth  string
+	}
+	received := make(chan request, 16)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body request
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("decode probe: %v", err)
+		}
+		body.Auth = r.Header.Get("Authorization")
+		received <- body
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"ok"}}]}`))
+	}))
+	defer upstream.Close()
+	configuration := store.Configuration{Routes: []domain.Route{
+		{ID: 1, ModelPattern: "first-model", Mode: domain.RouteModePattern, Enabled: true, Channels: []domain.Channel{
+			{ID: "10", SiteID: 1, BaseURL: upstream.URL, APIKey: "key-one", Enabled: true},
+		}},
+		{ID: 2, ModelPattern: "disabled-model", Mode: domain.RouteModePattern, Enabled: false,
+			ModelMapping: domain.ModelMapping{{Pattern: "disabled-model", Target: "actual-model"}},
+			Channels: []domain.Channel{
+				{ID: "11", SiteID: 1, BaseURL: upstream.URL, APIKey: "key-one"},
+				{ID: "12", SiteID: 1, BaseURL: upstream.URL, APIKey: "key-two", SourceModel: "own-model"},
+				{ID: "13", SiteID: 2, BaseURL: upstream.URL, APIKey: "other-site"},
+				{ID: "14", SiteID: 1, BaseURL: upstream.URL}, // No credential.
+			}},
+		{ID: 3, ModelPattern: "wild-*", Mode: domain.RouteModePattern, Channels: []domain.Channel{
+			{ID: "15", SiteID: 1, BaseURL: upstream.URL, APIKey: "key-one"},
+		}},
+	}}
+	source := &lineSource{}
+	source.Set(configuration)
+	if scheduled := source.Lines(); len(scheduled) != 1 || scheduled[0].ChannelID != "10" {
+		t.Fatalf("scheduled lines = %#v, want only the enabled credential", scheduled)
+	}
+	service := probe.NewService()
+	service.Prober = &probe.Prober{Client: upstream.Client()}
+	service.Lines = source.Lines
+	service.ManualLines = source.ManualLines
+	ctx := context.Background()
+	for _, test := range []struct {
+		name string
+		run  func() []probe.Result
+		want []request
+	}{
+		{"one disabled model", func() []probe.Result { return service.ProbeChannel(ctx, "11") },
+			[]request{{Model: "actual-model", Auth: "Bearer key-one"}}},
+		{"one upstream", func() []probe.Result { return service.ProbeSite(ctx, 1) },
+			[]request{{Model: "first-model", Auth: "Bearer key-one"}, {Model: "actual-model", Auth: "Bearer key-one"}, {Model: "own-model", Auth: "Bearer key-two"}}},
+		{"all upstreams", func() []probe.Result { return service.ProbeAll(ctx) },
+			[]request{{Model: "first-model", Auth: "Bearer key-one"}, {Model: "actual-model", Auth: "Bearer key-one"}, {Model: "own-model", Auth: "Bearer key-two"}, {Model: "actual-model", Auth: "Bearer other-site"}}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			results := test.run()
+			var requests []request
+			for len(received) > 0 {
+				requests = append(requests, <-received)
+			}
+			if !reflect.DeepEqual(requests, test.want) {
+				t.Fatalf("requests = %#v, want %#v", requests, test.want)
+			}
+			if len(results) != len(test.want) {
+				t.Fatalf("results = %#v, want %d results", results, len(test.want))
+			}
+			for _, result := range results {
+				if !result.OK || result.Kind != probe.KindManual {
+					t.Fatalf("result = %#v, want a healthy manual probe", result)
+				}
+			}
+		})
+	}
+	if configuration.Routes[1].Enabled || configuration.Routes[1].Channels[0].Enabled {
+		t.Fatal("probing must not enable the disabled route or channel")
+	}
+}
 
 // A probe verifies one credential, so a key that serves two models is asked once:
 // asking it twice would spend the account's quota to answer the same question.

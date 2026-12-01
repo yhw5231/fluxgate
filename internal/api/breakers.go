@@ -9,6 +9,7 @@ import (
 
 	"github.com/yhw5231/fluxgate/internal/breaker"
 	"github.com/yhw5231/fluxgate/internal/domain"
+	"github.com/yhw5231/fluxgate/internal/router"
 )
 
 // Bringing a channel back into service.
@@ -21,8 +22,8 @@ import (
 // clears the recorded circuit, which is the "recovery" half of the breaker
 // settings the console exposes.
 
-// BreakerResetter clears recorded circuit state. A scope of the empty value
-// clears everything the gateway has recorded.
+// BreakerResetter clears recorded circuit state. An empty scope list clears
+// everything the gateway has recorded.
 type BreakerResetter interface {
 	ResetBreakerStates(ctx context.Context, scopes []breaker.Scope) (int64, error)
 }
@@ -45,6 +46,12 @@ func (s *Server) handleBreakerReset(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if scope := stringField(body, "scope"); len(scopes) == 0 && scope != "" && scope != "all" {
+		// An empty list means "all" to the store, never "the named site no
+		// longer has any circuits". A targeted no-op must not become a full reset.
+		writeJSON(w, http.StatusOK, map[string]any{"reset": 0})
+		return
+	}
 	removed, err := s.BreakerReset.ResetBreakerStates(r.Context(), scopes)
 	if err != nil {
 		s.writeConfigurationFailure(w, r, err)
@@ -58,18 +65,36 @@ func (s *Server) handleBreakerReset(w http.ResponseWriter, r *http.Request) {
 // nothing clears every circuit, which is what the console's "全部恢复" action
 // sends.
 //
-// A request that names a line clears every circuit that can hold that line out of
-// rotation. Which ones those are — the line's own, the one shared by every line
-// presenting the same credential, or that credential for one model — is something
-// only the gateway can answer, because the credential itself never leaves it. A
-// request that names a credential instead clears it in every upstream that holds
-// it, or in the one `site_id` names: a key string can be an account of two
-// upstreams, and those are two accounts.
+// A circuit_id identifies exactly one recorded scope without exposing its key.
+// A line reset resolves only its current mode and model; a pattern line without
+// a model includes the recorded models that it serves. Explicit site and all
+// scopes provide broader recovery. Credential scopes remain available for
+// automation, optionally narrowed to the upstream named by site_id.
 func (s *Server) breakerScopes(w http.ResponseWriter, body map[string]any) ([]breaker.Scope, bool) {
 	scope, _ := body["scope"].(string)
 	scope = strings.TrimSpace(scope)
 	if scope == "" || scope == "all" {
+		if scope == "" && len(body) != 0 {
+			writeError(w, http.StatusBadRequest, "invalid_configuration", "a targeted reset needs an explicit scope")
+			return nil, false
+		}
 		return nil, true
+	}
+	if scope == "circuit" {
+		id := stringField(body, "circuit_id")
+		if id == "" {
+			writeError(w, http.StatusBadRequest, "invalid_configuration", "a circuit reset needs its circuit_id")
+			return nil, false
+		}
+		if s.BreakerSnapshotter != nil {
+			for recorded := range s.BreakerSnapshotter.Snapshot() {
+				if breakerCircuitID(recorded) == id {
+					return []breaker.Scope{recorded}, true
+				}
+			}
+		}
+		writeError(w, http.StatusNotFound, "unknown_circuit", "that circuit no longer exists; refresh the snapshot")
+		return nil, false
 	}
 	channelID := stringField(body, "channel_id")
 	keyID := stringField(body, "key_id")
@@ -88,9 +113,11 @@ func (s *Server) breakerScopes(w http.ResponseWriter, body map[string]any) ([]br
 		}
 		return s.siteScopes(siteID), true
 	}
-	if channelID == "" && keyID == "" {
+	if (scope == "channel" && channelID == "") ||
+		((scope == "key" || scope == "key_model") && keyID == "") ||
+		(scope == "key_model" && model == "") {
 		writeError(w, http.StatusBadRequest, "invalid_configuration",
-			"a circuit is identified by a channel, a key, or both")
+			"the reset needs the channel or key named by its scope, and key_model needs a model")
 		return nil, false
 	}
 	switch scope {
@@ -102,19 +129,13 @@ func (s *Server) breakerScopes(w http.ResponseWriter, body map[string]any) ([]br
 		return s.keyScopes(keyID, model, siteID), true
 	default:
 		writeError(w, http.StatusBadRequest, "invalid_configuration",
-			"scope must be all, site, channel, key, or key_model")
+			"scope must be all, site, channel, key, key_model, or circuit")
 		return nil, false
 	}
 }
 
-// siteScopes lists every circuit that can hold one upstream's lines out of
-// rotation: each line's own, the circuits filed under each of its credentials, and
-// the circuits filed under a credential it no longer presents — a replaced key —
-// which the console still lists against that upstream. A circuit filed under a
-// credential covers every line presenting it, so the lines of one upstream are the
-// whole of what an operator means by bringing that upstream back — and it is how a
-// circuit the browser cannot name, because it is filed under the credential, is
-// still recoverable from the console.
+// siteScopes lists all recorded circuits belonging to one upstream, including
+// channel circuits and historical credentials no current line presents.
 func (s *Server) siteScopes(siteID int64) []breaker.Scope {
 	scopes := make([]breaker.Scope, 0)
 	for _, route := range s.currentConfiguration().Routes {
@@ -122,17 +143,13 @@ func (s *Server) siteScopes(siteID int64) []breaker.Scope {
 			if channel.SiteID != siteID {
 				continue
 			}
+			scopes = append(scopes, breaker.Scope{ChannelID: channel.ID})
 			scopes = append(scopes, s.lineScopes(channel.ID, "")...)
 		}
 	}
-	// A circuit filed under a credential that no line presents any more — a key that
-	// was replaced, an upstream whose models were all deselected — still holds state,
-	// and the console lists it against this upstream because the credential itself is
-	// never sent to the browser. Including it here is what makes 恢复 on such a row
-	// work; without it the row would be listed and could not be cleared one by one.
-	// Only this upstream's own circuits are included: a legacy circuit filed without
-	// an upstream belongs to every upstream that holds that key, and clearing it from
-	// one of them would clear another one's.
+	// Replaced keys and deleted model lines may retain credential circuits.
+	// Only this upstream's own circuits are included: a legacy circuit without
+	// a site can belong to several upstreams and needs an explicit circuit reset.
 	if s.BreakerSnapshotter != nil {
 		for scope := range s.BreakerSnapshotter.Snapshot() {
 			if scope.SiteID == siteID && scope.KeyID != "" {
@@ -201,25 +218,29 @@ func (s *Server) keyScopes(keyID, model string, siteID int64) []breaker.Scope {
 	return dedupeScopes(scopes)
 }
 
-// lineScopes lists every circuit that can hold one line out of rotation: the
-// line's own, the credential's shared one, the credential's per-model one, and
-// every per-model circuit already recorded for that credential — a pattern route
-// is asked for many model names, and all of them reach the same line. The
-// credential's circuits are the ones filed for this line's own upstream: another
-// upstream's circuit under the same key string is another account's.
+// lineScopes addresses the circuits consulted by this line's current mode.
+// A model-specific reset must not clear a sibling model sharing the credential.
+// With no model, a pattern line includes only the models that line can serve.
 func (s *Server) lineScopes(channelID, model string) []breaker.Scope {
-	scopes := []breaker.Scope{{ChannelID: channelID}}
-	channel, known := s.findChannel(channelID)
+	channel, route, known := s.findChannelRoute(channelID)
 	if !known || channel.APIKey == "" {
-		return scopes
+		return []breaker.Scope{{ChannelID: channelID}}
 	}
-	scopes = append(scopes, breaker.Scope{SiteID: channel.SiteID, KeyID: channel.APIKey})
+	fallback := s.currentPolicy().Breaker.Mode
+	actual := router.ActualModel(routedModelName(route), route, channel)
 	if model != "" {
-		scopes = append(scopes, breaker.Scope{SiteID: channel.SiteID, KeyID: channel.APIKey, Model: model})
+		actual = model
+		if !lineModelApplies(route, channel, actual) {
+			actual = router.ActualModel(model, route, channel)
+			if !lineModelApplies(route, channel, actual) {
+				return nil
+			}
+		}
 	}
-	if s.BreakerSnapshotter != nil {
+	scopes := []breaker.Scope{breaker.ScopeForMode(channel.BreakerMode, fallback, channel.SiteID, channel.ID, channel.APIKey, actual)}
+	if model == "" && breaker.EffectiveMode(channel.BreakerMode, fallback) == breaker.ModeKeyModelCooldown && s.BreakerSnapshotter != nil {
 		for scope := range s.BreakerSnapshotter.Snapshot() {
-			if scope.KeyID == channel.APIKey && scope.SiteID == channel.SiteID && scope.Model != "" {
+			if scope.KeyID == channel.APIKey && scope.SiteID == channel.SiteID && scope.Model != "" && lineModelApplies(route, channel, scope.Model) {
 				scopes = append(scopes, scope)
 			}
 		}
@@ -227,17 +248,16 @@ func (s *Server) lineScopes(channelID, model string) []breaker.Scope {
 	return dedupeScopes(scopes)
 }
 
-// findChannel returns the channel the running configuration knows by id, which
-// is how a request names the line it wants back in rotation.
-func (s *Server) findChannel(id string) (domain.Channel, bool) {
+// findChannelRoute retains the route's mapping when resolving a reset target.
+func (s *Server) findChannelRoute(id string) (domain.Channel, domain.Route, bool) {
 	for _, route := range s.currentConfiguration().Routes {
 		for _, channel := range route.Channels {
 			if channel.ID == id {
-				return channel, true
+				return channel, route, true
 			}
 		}
 	}
-	return domain.Channel{}, false
+	return domain.Channel{}, domain.Route{}, false
 }
 
 // dedupeScopes removes the repeats a caller may have assembled, so a circuit is

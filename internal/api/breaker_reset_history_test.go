@@ -2,16 +2,65 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
+	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/yhw5231/fluxgate/internal/breaker"
 	"github.com/yhw5231/fluxgate/internal/store"
 )
 
-// The browser addresses credential circuits by site, even when a historical
-// key no longer matches a current line. Resetting that site must clear
-// its exact runtime and persisted scopes without clearing another site.
+func TestBreakerResetUsesOpaqueIDForOneHistoricalScope(t *testing.T) {
+	scopes := []breaker.Scope{
+		{SiteID: 1, KeyID: "retired-secret", Model: "model-a"},
+		{SiteID: 1, KeyID: "retired-secret", Model: "model-b"},
+		{SiteID: 1, KeyID: "another-secret", Model: "model-a"},
+		{SiteID: 2, KeyID: "retired-secret", Model: "model-a"},
+		{KeyID: "retired-secret", Model: "model-a"},
+	}
+	circuits := staticCircuits{}
+	byID := make(map[string]breaker.Scope)
+	for _, scope := range scopes {
+		circuits[scope] = breaker.State{Disabled: true}
+		byID[breakerCircuitID(scope)] = scope
+	}
+	if len(byID) != len(scopes) {
+		t.Fatal("distinct scopes have duplicate reset identities")
+	}
+	resetter := &recordingReset{}
+	server, _ := managementServer(t)
+	server.BreakerSnapshotter, server.BreakerReset = circuits, resetter
+	response := callManagement(server, http.MethodGet, "/management/snapshot", "management-secret", nil)
+	if response.status != http.StatusOK {
+		t.Fatalf("snapshot status = %d", response.status)
+	}
+	encoded, _ := json.Marshal(response.body)
+	for _, secret := range []string{"retired-secret", "another-secret"} {
+		if strings.Contains(string(encoded), secret) {
+			t.Fatal("an opaque reset identity exposed a credential")
+		}
+	}
+	for _, value := range response.body["breakers"].([]any) {
+		entry := value.(map[string]any)
+		id, _ := entry["circuit_id"].(string)
+		scope, known := byID[id]
+		if !known {
+			t.Fatalf("snapshot returned an unknown circuit identity: %q", id)
+		}
+		resetter.cleared = nil
+		reset := callManagement(server, http.MethodPost, "/management/breakers/reset", "management-secret", map[string]any{
+			"scope": "circuit", "circuit_id": id,
+		})
+		if reset.status != http.StatusOK || !reflect.DeepEqual(resetter.cleared, []breaker.Scope{scope}) {
+			t.Fatalf("single historical reset = %+v, status = %d, want %+v only", resetter.cleared, reset.status, scope)
+		}
+	}
+}
+
+// An explicit upstream-wide reset includes historical credentials, even when
+// no current line presents them, without clearing another upstream's circuits.
 func TestBreakerResetOfAnUpstreamClearsHistoricalCredentialScopes(t *testing.T) {
 	for _, deleted := range []bool{false, true} {
 		name := "replaced_key"

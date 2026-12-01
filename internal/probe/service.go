@@ -122,6 +122,9 @@ type Service struct {
 	// with a model it can be asked about. It is called on every scan, so it reads
 	// the live configuration.
 	Lines func() []Line
+	// ManualLines reports every configured model's line, including disabled
+	// routes and credentials. When nil, manual checks fall back to Lines.
+	ManualLines func() []Line
 	// Circuits reports the recorded circuits, which is how a line that is held out
 	// of rotation is recognized.
 	Circuits func() map[breaker.Scope]breaker.State
@@ -260,15 +263,14 @@ func (s *Service) Stop() {
 	s.cancel = nil
 }
 
-// ProbeAll runs one probe for every eligible line, now, and returns what it
-// found. An operator asks for this; the startup sweep and the scan use the same
-// path.
+// ProbeAll checks every configured model's line, including disabled and cooling
+// lines. Automatic probes use the enabled source and their own eligibility rules.
 func (s *Service) ProbeAll(ctx context.Context) []Result {
 	if s == nil || s.Prober == nil {
 		return nil
 	}
 	settings := s.currentSettings()
-	return s.runLines(ctx, s.eligibleLines(s.lines(), settings), KindManual, settings)
+	return s.runLines(ctx, s.manualLines(), KindManual, settings)
 }
 
 // ProbeAllAsync starts a background "probe everything" and reports whether it
@@ -290,15 +292,15 @@ func (s *Service) ProbeAllAsync(ctx context.Context) bool {
 	return true
 }
 
-// ProbeChannel probes every line of one upstream, now. A channel id names one
-// line; the answer is empty when no such line is enabled.
+// ProbeChannel checks the model and credential of one configured line, regardless
+// of its routing state. The answer is empty when no such line can be asked.
 func (s *Service) ProbeChannel(ctx context.Context, channelID string) []Result {
 	if s == nil || s.Prober == nil {
 		return nil
 	}
 	settings := s.currentSettings()
 	selected := make([]Line, 0, 1)
-	for _, line := range s.lines() {
+	for _, line := range s.manualLines() {
 		if line.ChannelID == strings.TrimSpace(channelID) {
 			selected = append(selected, line)
 		}
@@ -310,17 +312,17 @@ func (s *Service) ProbeChannel(ctx context.Context, channelID string) []Result {
 }
 
 // ProbeSite checks every probeable line of one upstream, now. It is the batch a
-// console row asks for: one small request per key of that upstream, sharing the
+// console row asks for: one small request per model and key, sharing the
 // concurrency limit a sweep would use, and answered while the operator waits. A
 // line whose circuit is cooling down is included, because confirming that the
-// upstream serves again is what a manual check is for; a disabled line, or one
-// whose routes name no concrete model, cannot be asked and is left out.
+// upstream serves again is what a manual check is for. Disabled lines are also
+// included; only a missing credential or concrete model prevents a check.
 func (s *Service) ProbeSite(ctx context.Context, siteID int64) []Result {
 	if s == nil || s.Prober == nil || siteID <= 0 {
 		return nil
 	}
 	selected := make([]Line, 0)
-	for _, line := range s.lines() {
+	for _, line := range s.manualLines() {
 		if line.SiteID == siteID {
 			selected = append(selected, line)
 		}
@@ -363,6 +365,13 @@ func (s *Service) lines() []Line {
 		return nil
 	}
 	return s.Lines()
+}
+
+func (s *Service) manualLines() []Line {
+	if s.ManualLines != nil {
+		return s.ManualLines()
+	}
+	return s.lines()
 }
 
 // eligibleLines keeps the lines a probe may use: an enabled line on an upstream

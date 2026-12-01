@@ -251,6 +251,30 @@ func TestServiceProbesOneChannelOnDemand(t *testing.T) {
 	}
 }
 
+func TestServiceManualChecksIncludeHeldModelsOutsideTheSchedule(t *testing.T) {
+	harness := newServiceHarness(t, []Line{
+		harnessLine("disabled-model", "second-model"),
+	})
+	harness.service.ManualLines = harness.service.Lines
+	harness.service.Lines = func() []Line { return nil }
+	harness.service.Circuits = func() map[breaker.Scope]breaker.State {
+		return map[breaker.Scope]breaker.State{
+			{ChannelID: "disabled-model"}: {Disabled: true},
+		}
+	}
+	harness.service.SetSettings(Settings{Idle: time.Hour})
+	harness.service.Scan(context.Background())
+	*harness.now = harness.now.Add(2 * time.Hour)
+	harness.service.Scan(context.Background())
+	if calls := harness.probeCalls(); calls != 0 {
+		t.Fatalf("scheduled probes = %d, want none for a disabled line", calls)
+	}
+	results := harness.service.ProbeAll(context.Background())
+	if len(results) != 1 || !results[0].OK || results[0].Model != "second-model" {
+		t.Fatalf("results = %#v, want the disabled model checked manually", results)
+	}
+}
+
 func TestServiceRunsTheStartupSweep(t *testing.T) {
 	previousDelay := startupDelay
 	startupDelay = 10 * time.Millisecond

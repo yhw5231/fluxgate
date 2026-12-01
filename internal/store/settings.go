@@ -124,12 +124,12 @@ func (s *SQLiteStore) DeleteBreakerStates(ctx context.Context, scopes []breaker.
 // empty, in both the persisted state and the in-memory snapshot the adapter
 // answers selection from.
 func (a *BreakerAdapter) ResetBreakerStates(ctx context.Context, scopes []breaker.Scope) (int64, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
 	removed, err := a.store.DeleteBreakerStates(ctx, scopes)
 	if err != nil {
 		return 0, err
 	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
 	if len(scopes) == 0 {
 		a.states = make(map[breaker.Scope]breaker.State)
 		return removed, nil

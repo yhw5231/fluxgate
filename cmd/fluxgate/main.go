@@ -223,6 +223,7 @@ func run(parent context.Context, logger *slog.Logger) error {
 		Timeout:  cfg.ProbeTimeout,
 	}
 	probeService.Lines = lines.Lines
+	probeService.ManualLines = lines.ManualLines
 	probeService.Circuits = breakerStore.Snapshot
 	probeService.Store = persistentStore
 	probeService.Logger = logger

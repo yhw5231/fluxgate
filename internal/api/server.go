@@ -444,6 +444,7 @@ func (s *Server) handleManagementSnapshot(w http.ResponseWriter, r *http.Request
 	// credential the circuit is filed under.
 	type lineCircuitSnapshot struct {
 		Status              string `json:"status"`
+		CircuitID           string `json:"circuit_id,omitempty"`
 		Scope               string `json:"scope,omitempty"`
 		Model               string `json:"model,omitempty"`
 		BlockedUntil        string `json:"blocked_until,omitempty"`
@@ -466,7 +467,8 @@ func (s *Server) handleManagementSnapshot(w http.ResponseWriter, r *http.Request
 		State           lineCircuitSnapshot    `json:"state"`
 	}
 	type breakerSnapshot struct {
-		Scope string `json:"scope"`
+		Scope     string `json:"scope"`
+		CircuitID string `json:"circuit_id"`
 		// ChannelID names the line a line-scoped circuit belongs to. A circuit
 		// filed under a credential is shared by every line presenting it, so it
 		// names those lines instead — the credential itself never leaves the
@@ -532,6 +534,7 @@ func (s *Server) handleManagementSnapshot(w http.ResponseWriter, r *http.Request
 			}
 			state := lineCircuitSnapshot{Status: "ready"}
 			if circuit, scope, known := lineCircuit(circuits, channel, route, fallbackMode, now); known {
+				state.CircuitID = breakerCircuitID(scope)
 				state.Scope = circuitScopeName(scope)
 				state.Model = scope.Model
 				state.CooldownLevel = circuit.CooldownLevel
@@ -590,6 +593,7 @@ func (s *Server) handleManagementSnapshot(w http.ResponseWriter, r *http.Request
 		lines := breakerLines.lines(scope)
 		breakers = append(breakers, breakerSnapshot{
 			Scope:               circuitScopeName(scope),
+			CircuitID:           breakerCircuitID(scope),
 			ChannelID:           scope.ChannelID,
 			Lines:               lines,
 			Model:               scope.Model,
@@ -634,9 +638,8 @@ func (s *Server) handleManagementSnapshot(w http.ResponseWriter, r *http.Request
 // under another one — a mode the upstream has since changed, or a line's circuit
 // for a model this route does not serve — does not hold this line out, and saying
 // it does would have an operator read a line as skipped while requests are still
-// going to it. A per-model circuit is the one exception, because a pattern route
-// is asked for many model names and every recorded one of them reaches the same
-// line; the most restrictive circuit among those wins.
+// going to it. Pattern routes may serve several models; only their matching
+// upstream-model circuits participate, with the most restrictive one reported.
 func lineCircuit(circuits map[breaker.Scope]breaker.State, channel domain.Channel, route domain.Route, fallback breaker.Mode, now time.Time) (breaker.State, breaker.Scope, bool) {
 	if len(circuits) == 0 {
 		return breaker.State{}, breaker.Scope{}, false
@@ -655,7 +658,7 @@ func lineCircuit(circuits map[breaker.Scope]breaker.State, channel domain.Channe
 				// A circuit is filed per upstream, so another upstream's circuit
 				// under the same key string is another account's and does not hold
 				// this line.
-				if scope.KeyID == channel.APIKey && scope.SiteID == channel.SiteID && scope.Model != "" {
+				if scope.KeyID == channel.APIKey && scope.SiteID == channel.SiteID && scope.Model != "" && lineModelApplies(route, channel, scope.Model) {
 					candidates = append(candidates, scope)
 				}
 			}
@@ -733,8 +736,8 @@ func containsString(values []string, wanted string) bool {
 	return false
 }
 
-// routedModelName is the name the routing table lists a route under, which is
-// what a client asks for and therefore what a per-model circuit is filed under.
+// routedModelName is the client-facing name. ActualModel resolves it to the
+// upstream name used for per-model circuit identity.
 func routedModelName(route domain.Route) string {
 	if name := strings.TrimSpace(route.DisplayName); name != "" {
 		return name

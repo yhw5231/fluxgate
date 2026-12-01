@@ -1,6 +1,9 @@
 package api
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"sort"
 	"strings"
 
@@ -8,6 +11,14 @@ import (
 	"github.com/yhw5231/fluxgate/internal/domain"
 	"github.com/yhw5231/fluxgate/internal/store"
 )
+
+// breakerCircuitID lets the browser address one exact recorded scope without
+// learning the upstream credential, including historical and legacy scopes.
+func breakerCircuitID(scope breaker.Scope) string {
+	encoded, _ := json.Marshal(scope)
+	digest := sha256.Sum256(encoded)
+	return hex.EncodeToString(digest[:])
+}
 
 // breakerLineIndex resolves display labels without changing a circuit's identity.
 // Only credential matches name current lines; a site name alone can still

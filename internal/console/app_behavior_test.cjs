@@ -14,10 +14,15 @@ function loadConsole() {
     addEventListener() {},
     createElement(tag) { return new Node(tag); },
     createTextNode(text) { const node = new Node('#text'); node.textContent = text; return node; },
-    querySelectorAll(selector) { return selector === '[data-probe-site]' ? siteButtons : []; },
+    querySelectorAll(selector) {
+      if (selector === '[data-probe-site]') return siteButtons;
+      if (selector === '[data-probe-channel]') return channelButtons;
+      return [];
+    },
     querySelector() { return null; }
   };
   const siteButtons = [];
+  const channelButtons = [];
   class Node {
     constructor(tag) {
       this.tagName = tag;
@@ -70,7 +75,7 @@ function loadConsole() {
   const marker = /  if \(document\.readyState === 'loading'\)/;
   assert.match(original, marker, 'bootstrap marker must be unique and present');
   const instrumented = original.replace(marker, `globalThis.consoleUnderTest={state,els,FIELDS,RESOURCES,breakerLineCell,breakerResetTarget,
-    runProbeSweep,probeUpstreamNow,probeChannelNow,actionCell,buildField,createKeysField,createModelPicker,
+    runProbeSweep,probeUpstreamNow,probeChannelNow,resetLines,lineDetailRow,LINE_LEADING_MODEL,actionCell,buildField,createKeysField,createModelPicker,
     openUpstreamHelp,closeUpstreamHelp,upstreamHelpKeydown,renderUpstreamHelp,renderBreakers,
     bindRequestPager,renderRequestPager,requestPages,requestsQuery,goToRequestPage,applyRequestLog,requestStatusBadge,
     stubEffects(effects){showNotice=effects.notice;showBanner=effects.banner;showAuth=effects.auth;refresh=effects.refresh;}};
@@ -107,7 +112,7 @@ function loadConsole() {
   ui.els.breakersEmpty = new Node('div');
   ui.els.breakersTable = new Node('table');
   for (const key of ['editorOverlay', 'confirmOverlay', 'secretOverlay']) { ui.els[key] = new Node('div'); ui.els[key].hidden = true; }
-  return { ui, effects, requests, document, siteButtons, button, Node };
+  return { ui, effects, requests, document, siteButtons, channelButtons, button, Node };
 }
 
 function plain(value) { return JSON.parse(JSON.stringify(value)); }
@@ -210,6 +215,51 @@ async function testSweep() {
   assert.equal(custom.textContent, '开始');
 }
 
+async function testDisabledModelProbe() {
+  const { ui, effects, requests, channelButtons } = loadConsole();
+  const line = {id: '12', model: 'alias', sourceModel: 'actual-model', key: 'masked-key',
+    enabled: false, reasons: ['上游停用', '线路停用']};
+  function renderButton() {
+    const row = ui.lineDetailRow(line, ui.LINE_LEADING_MODEL);
+    assert.ok(row.textContent.includes('已停用'));
+    const b = row.querySelector('[data-probe-channel="12"]');
+    assert.ok(b, 'each model line in upstream details has a probe action');
+    channelButtons.push(b);
+    return b;
+  }
+  const b = renderButton();
+  assert.equal(b.disabled, false, 'disabled routing must not disable model detection');
+  assert.equal(b.textContent, '检测模型');
+  const pending = b.click();
+  assert.deepEqual(JSON.parse(requests[0].options.body), {channel_id: '12'});
+  assert.equal(b.disabled, true);
+  const repainted = renderButton();
+  assert.equal(repainted.disabled, true, 'repaint retains the pending model check');
+  assert.equal(repainted.textContent, '处理中…');
+  repainted.click();
+  assert.equal(requests.length, 1, 'repaint must not allow a duplicate probe');
+  requests[0].respond(200, {probes: [{ok: true, model: 'actual-model'}]});
+  await pending;
+  for (const current of [b, repainted]) {
+    assert.equal(current.disabled, false);
+    assert.equal(current.textContent, '检测模型');
+  }
+  assert.match(effects.notices.at(-1), /模型「actual-model」检测完成：1 \/ 1/);
+  assert.match(effects.notices.at(-1), /「探测」页/);
+  assert.equal(effects.refreshes, 1);
+  assert.equal(line.enabled, false);
+  let retry = b.click();
+  requests.at(-1).respond(404, {error: {code: 'unknown_channel'}});
+  await retry;
+  assert.match(effects.banners.at(-1).detail, /具体模型名/);
+  retry = b.click();
+  requests.at(-1).reject(new Error('model offline'));
+  await retry;
+  assert.equal(b.disabled, false);
+  assert.equal(b.textContent, '检测模型');
+  assert.deepEqual(Object.keys(ui.state.probes.channels), []);
+}
+
 function testHelpAndEditor() {
   const { ui, document, Node } = loadConsole();
   ui.openUpstreamHelp();
@@ -284,9 +334,35 @@ function testBreakerHistory() {
   assert.equal(ui.breakerLineCell({site_id: '7'}).textContent, 'Token Nest（历史线路）');
   ui.state.configuration = null;
   assert.equal(ui.breakerLineCell({}).textContent, '未关联线路（历史记录）');
-  assert.deepEqual(plain(ui.breakerResetTarget({site_id: 7, site_name: 'Only display'})), {scope: 'site', site_id: 7});
+  const exactHistory = ui.breakerLineCell({site_id: 7, circuit_id: 'historical-model-id'});
+  assert.match(exactHistory.title, /点击「恢复」可单独清除/);
+  assert.doesNotMatch(exactHistory.title, /全部恢复/);
+  assert.equal(ui.breakerResetTarget({site_id: 7, site_name: 'Only display'}), null,
+    'a single record must not fall back to resetting its entire upstream');
+  assert.deepEqual(plain(ui.breakerResetTarget({circuit_id: 'model-a-id', site_id: 7, model: 'model-a'})),
+    {scope: 'circuit', circuit_id: 'model-a-id'});
   assert.deepEqual(plain(ui.breakerResetTarget({channel_id: 'line', site_id: 7, model: 'm'})), {scope: 'channel', channel_id: 'line', model: 'm'});
   assert.equal(ui.breakerResetTarget({site_name: 'No identity'}), null);
+}
+
+async function testModelCooldownReset() {
+  const { ui, requests, effects, button } = loadConsole();
+  const modelA = {id: '10', model: 'public-a', enabled: true,
+    state: {status: 'cooling', model: 'actual-a', circuit_id: 'scope-a'}, reasons: []};
+  const modelB = {id: '11', model: 'model-b', enabled: true,
+    state: {status: 'ready'}, reasons: []};
+  const b = button('清除冷却');
+  const sameCircuit = {...modelA, id: '12', model: 'another-public-name'};
+  const pending = ui.resetLines([modelA, modelB, sameCircuit], b);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(requests.length, 1, 'shared key circuits must be reset only once');
+  assert.deepEqual(JSON.parse(requests[0].options.body), {scope: 'circuit', circuit_id: 'scope-a'});
+  assert.equal(b.disabled, true);
+  requests[0].respond(200, {reset: 1});
+  await pending;
+  assert.equal(b.disabled, false);
+  assert.equal(effects.refreshes, 1);
+  assert.match(effects.notices.at(-1), /1 项冷却记录/);
 }
 
 function modelPicker(row) {
@@ -502,6 +578,7 @@ function testBreakerTable() {
   await testUpstreamProbe();
   await testSweep();
   await testChannelProbeFailure();
+  await testDisabledModelProbe();
   testHelpAndEditor();
   testModelNamesAreEditable();
   testManualModelAcceptsBothNames();
@@ -509,6 +586,7 @@ function testBreakerTable() {
   testRequestPager();
   testRequestFailureBadges();
   testBreakerHistory();
+  await testModelCooldownReset();
   testBreakerTable();
   console.log('console behavior tests passed (probes, help/editor, model picker, request pager/status, breaker table, breaker history)');
 })().catch(error => { console.error(error); process.exitCode = 1; });
