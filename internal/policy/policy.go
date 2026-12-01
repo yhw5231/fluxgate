@@ -154,7 +154,8 @@ type Policy struct {
 // ProbePolicy says when the gateway checks that an upstream credential still
 // works, and bounds what those checks cost: a startup sweep, an idle check of a
 // line that has carried no traffic, and a check of a line that has just come back
-// from a cooldown.
+// from a cooldown. With Startup false and IdleSeconds zero, all automatic checks
+// are disabled, including the check after a cooldown. Manual checks still run.
 type ProbePolicy struct {
 	// Startup probes every eligible line once after the gateway starts.
 	Startup bool

@@ -33,6 +33,8 @@ import (
 
 // Settings are the probe policy values in force. They come from the runtime
 // policy, so a console write applies to the next scan without a restart.
+// With Startup false and Idle zero, all automatic probes, including recovery,
+// are disabled. Manual checks remain available.
 type Settings struct {
 	// Startup probes every eligible line once after the gateway starts.
 	Startup bool
@@ -70,6 +72,24 @@ func (s Settings) Normalized() Settings {
 		s.BreakerMode = breaker.ModeCooldown
 	}
 	return s
+}
+
+// allows applies the live policy to each trigger, including work already queued
+// by a scan or startup sweep. Recovery follows whether any automatic probing is
+// enabled; it must not send requests when both automatic settings are off.
+func (s Settings) allows(kind Kind) bool {
+	switch kind {
+	case KindStartup:
+		return s.Startup
+	case KindIdle:
+		return s.Idle > 0
+	case KindRecovery:
+		return s.Startup || s.Idle > 0
+	case KindManual:
+		return true
+	default:
+		return false
+	}
 }
 
 const (
@@ -226,13 +246,23 @@ func (s *Service) Start(parent context.Context) {
 				defer s.wg.Done()
 				// The sweep runs after Start returns, so the gateway is already
 				// serving before the first probe goes out.
-				time.Sleep(startupDelay)
-				lines := s.eligibleLines(s.lines(), settings)
+				timer := time.NewTimer(startupDelay)
+				defer timer.Stop()
+				select {
+				case <-ctx.Done():
+					return
+				case <-timer.C:
+				}
+				current := s.currentSettings()
+				if !current.allows(KindStartup) {
+					return
+				}
+				lines := s.eligibleLines(s.lines(), current)
 				if len(lines) == 0 {
 					return
 				}
 				s.logger().Info("probe_startup_sweep", "lines", len(lines))
-				s.runLines(ctx, lines, KindStartup, settings)
+				s.runLines(ctx, lines, KindStartup, current)
 			}()
 		}
 
@@ -511,6 +541,11 @@ func (s *Service) scan(ctx context.Context) {
 	previous := s.held
 	s.held = current
 	s.heldMu.Unlock()
+	// Keep tracking transitions while disabled so a recovery is not replayed
+	// when automatic probing is enabled again.
+	if !settings.allows(KindRecovery) {
+		return
+	}
 
 	// One probe per line is enough for a scan; a note for each line's model would
 	// ask the same account several questions at the same moment.
@@ -597,6 +632,11 @@ func (s *Service) runLinesMixed(ctx context.Context, lines []Line, kinds []Kind,
 		go func() {
 			defer workers.Done()
 			for item := range jobs {
+				// A console write may disable this trigger while an earlier probe
+				// is in flight. Recheck before sending each queued request.
+				if ctx.Err() != nil || !s.currentSettings().allows(item.kind) {
+					continue
+				}
 				result := s.Prober.Probe(ctx, item.line, item.kind)
 				s.record(ctx, result, settings)
 				resultsMu.Lock()

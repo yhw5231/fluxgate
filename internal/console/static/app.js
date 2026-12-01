@@ -3162,6 +3162,7 @@
     parts.push(policy.startup ? '启动后核对全部线路' : '启动探测已关闭');
     var idle = number(policy.idle_seconds);
     parts.push(idle > 0 ? '空闲 ' + formatIdle(idle) + ' 后核对' : '空闲探测已关闭');
+    parts.push(policy.startup || idle > 0 ? '冷却恢复后核对' : '冷却恢复探测已关闭');
     parts.push('并发 ' + number(policy.concurrency));
     return parts.join(' · ');
   }
@@ -3265,7 +3266,7 @@
     if (runs.length === 0) {
       if (els.probesTable) { els.probesTable.hidden = true; }
       els.probesEmpty.hidden = false;
-      setProbesEmptyText('还没有探测记录。网关会在启动后、线路空闲时自动核对，也可以点「探测全部线路」立刻检查。');
+      setProbesEmptyText('还没有探测记录。可在设置中开启自动探测，也可以点「探测全部线路」立刻检查。');
       return;
     }
     if (els.probesTable) { els.probesTable.hidden = false; }
@@ -5646,7 +5647,7 @@
     },
     probe: {
       title: '账号探测',
-      help: '用线路自己的密钥问一道随机多位数四则运算题（加、减、乘、除，答案随机且不出现在题干里），判断账号还能不能用。「探测」页读的就是这些结果。启动探测在进程启动后核对全部线路；空闲探测在一条线路连续无调用超过间隔时核对它；从冷却中被放出来的线路也会核对一次。探测只记录事实，不会改变熔断状态。'
+      help: '用线路自己的密钥问一道随机多位数四则运算题（加、减、乘、除，答案随机且不出现在题干里），判断账号还能不能用。「探测」页读的就是这些结果。启动探测在进程启动后核对全部线路；空闲探测在一条线路连续无调用超过间隔时核对它；从冷却中被放出来的线路也会核对一次。关闭启动探测并将空闲间隔设为 0，可关闭全部自动探测（含冷却恢复）；手动探测仍然可用。探测只记录事实，不会改变熔断状态。'
     }
   };
 
@@ -5668,8 +5669,8 @@
     'gateway.request_log.keep': { label: '保留条数', unit: 'count', help: '只保留最近的这么多条，更早的记录在写入新记录时被删除。' },
     'gateway.usage.enabled': { label: '记录用量', help: '关闭后不再统计 token 用量，已有的记录仍然可以在「用量」页查看和清空。' },
     'gateway.usage.keep': { label: '保留条数', unit: 'count', help: '只保留最近的这么多条用量记录，更早的在写入新记录时被删除。' },
-    'gateway.probe.startup': { label: '启动后核对线路', help: '进程启动后核对全部线路的账号状态；关闭后只做空闲与冷却恢复探测。改动在重启后生效。' },
-    'gateway.probe.idle_seconds': { label: '空闲多久后探测', unit: 's', help: '一条线路连续这么久没有被调用（也没有被探测）时核对一次；0 表示关闭空闲探测。' },
+    'gateway.probe.startup': { label: '启动后核对线路', help: '进程启动后核对全部线路的账号状态；开启在下次重启后生效，关闭会停止尚未发出的启动探测。关闭此项并将空闲间隔设为 0，也会关闭冷却恢复探测。' },
+    'gateway.probe.idle_seconds': { label: '空闲多久后探测', unit: 's', help: '一条线路连续这么久没有被调用（也没有被探测）时核对一次；0 表示关闭空闲探测。启动探测也关闭时，全部自动探测（含冷却恢复）都停止；已发出的请求仍可完成。' },
     'gateway.probe.concurrency': { label: '探测并发', unit: 'count', help: '同时进行中的探测请求上限：启动探测会一次核对很多账号，不设上限会瞬间打满上游额度。' },
     'gateway.probe.keep': { label: '保留条数', unit: 'count', help: '只保留最近的这么多条探测记录，更早的在写入新记录时被删除。' }
   };

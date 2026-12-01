@@ -1038,7 +1038,10 @@ Three things trigger a probe:
 
 A line that is cooling down or disabled is not probed for idleness: it is out for a
 reason, and probing it would spend the account's quota to learn what the circuit
-already says. It is probed once when it comes back.
+already says. It is probed once when it comes back, provided automatic probing is
+enabled. Setting `gateway.probe.startup` to `false` and
+`gateway.probe.idle_seconds` to `0` disables all automatic probes, including
+recovery checks. Manual checks remain available.
 
 **A probe never changes a circuit.** It records evidence, not a decision: bringing
 a line back into service is 恢复 (the console's manual clear) or its cooldown
@@ -1587,10 +1590,13 @@ reported as unknown rather than as zero.
 
 - `FLUXGATE_PROBE_STARTUP`: Whether the account probe sweeps every eligible line once
   after the gateway starts. Default: `true`. Changing it in the console takes effect
-  at the next restart, because the sweep is a startup event.
+  at the next restart when enabling it, because the sweep is a startup event.
+  Disabling it also stops pending startup checks that have not been sent.
 - `FLUXGATE_PROBE_IDLE`: How long a line may carry no traffic before it is probed,
-  in seconds. Default: `7200` (two hours). `0` switches idle probing off; recovery
-  probing is not affected.
+  in seconds. Default: `7200` (two hours). `0` switches idle probing off. With
+  startup probing also disabled, all automatic probes stop, including recovery
+  checks. A request already in flight can still finish; queued checks re-read the
+  current settings before sending.
 - `FLUXGATE_PROBE_CONCURRENCY`: How many probes may be in flight at once. Default:
   `4`. A probe spends a small amount of the account's quota, and a startup sweep over
   many lines would otherwise hit every account at the same moment.

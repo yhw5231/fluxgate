@@ -184,6 +184,7 @@ func TestServiceEstablishesTheIdleClockOnFirstSight(t *testing.T) {
 
 func TestServiceSkipsAHeldLineAndProbesItsRecovery(t *testing.T) {
 	harness := newServiceHarness(t, []Line{harnessLine("line-1", "gpt-4.1")})
+	harness.service.SetSettings(Settings{Idle: time.Hour})
 	held := map[breaker.Scope]breaker.State{
 		{ChannelID: "line-1"}: {BlockedUntil: harness.now.Add(time.Hour)},
 	}
@@ -212,6 +213,76 @@ func TestServiceSkipsAHeldLineAndProbesItsRecovery(t *testing.T) {
 	}
 	if kinds := harness.runs.kinds(); kinds[0] != KindRecovery {
 		t.Fatalf("kind = %q, want %q", kinds[0], KindRecovery)
+	}
+}
+
+func TestServiceDisablesRecoveryWithAutomaticProbes(t *testing.T) {
+	for _, initial := range []struct {
+		name    string
+		enabled bool
+	}{
+		{"disabled at startup", false},
+		{"disabled while cooling down", true},
+	} {
+		for _, release := range []string{"cooldown expiry", "manual reset"} {
+			t.Run(initial.name+"/"+release, func(t *testing.T) {
+				harness := newServiceHarness(t, []Line{harnessLine("line-1", "gpt-4.1")})
+				held := map[breaker.Scope]breaker.State{
+					{ChannelID: "line-1"}: {BlockedUntil: harness.now.Add(time.Hour)},
+				}
+				harness.service.Circuits = func() map[breaker.Scope]breaker.State { return held }
+				if initial.enabled {
+					harness.service.SetSettings(Settings{Idle: time.Hour})
+				}
+				harness.service.Scan(context.Background())
+				harness.service.SetSettings(Settings{})
+				if release == "cooldown expiry" {
+					*harness.now = harness.now.Add(2 * time.Hour)
+				} else {
+					held = nil
+				}
+				harness.service.Scan(context.Background())
+				if calls := harness.probeCalls(); calls != 0 {
+					t.Fatalf("probes = %d, want none after automatic probing is disabled", calls)
+				}
+				// Recovery while disabled is consumed, not deferred until re-enabling.
+				harness.service.SetSettings(Settings{Idle: time.Hour})
+				harness.service.Scan(context.Background())
+				if calls := harness.probeCalls(); calls != 0 {
+					t.Fatalf("probes = %d, want no deferred recovery probe", calls)
+				}
+			})
+		}
+	}
+}
+
+func TestServiceQueuedProbesFollowCurrentSettings(t *testing.T) {
+	for _, test := range []struct {
+		kind Kind
+		next Settings
+	}{
+		{KindStartup, Settings{Idle: time.Hour}},
+		{KindIdle, Settings{Startup: true}},
+		{KindRecovery, Settings{}},
+	} {
+		t.Run(string(test.kind), func(t *testing.T) {
+			harness := newServiceHarness(t, []Line{
+				harnessLine("line-1", "gpt-4.1"),
+				harnessLine("line-2", "gpt-4.1"),
+			})
+			settings := Settings{Startup: true, Idle: time.Hour, Concurrency: 1}.Normalized()
+			harness.service.SetSettings(settings)
+			harness.service.RecordRun = func(Result) { harness.service.SetSettings(test.next) }
+			results := harness.service.runLines(context.Background(), harness.service.lines(), test.kind, settings)
+			if calls := harness.probeCalls(); calls != 1 || len(results) != 1 {
+				t.Fatalf("probes = %d, results = %d, want only the request already in flight", calls, len(results))
+			}
+			harness.service.RecordRun = nil
+			harness.service.SetSettings(Settings{})
+			if results := harness.service.ProbeAll(context.Background()); len(results) != 2 {
+				t.Fatalf("manual results = %d, want both lines while automatic probing is disabled", len(results))
+			}
+		})
 	}
 }
 
@@ -299,6 +370,25 @@ func TestServiceRunsTheStartupSweep(t *testing.T) {
 	}
 	if kinds := harness.runs.kinds(); kinds[0] != KindStartup {
 		t.Fatalf("kind = %q, want %q", kinds[0], KindStartup)
+	}
+}
+
+func TestServiceStartupSweepReadsSettingsAfterDelay(t *testing.T) {
+	previousDelay := startupDelay
+	startupDelay = 50 * time.Millisecond
+	defer func() { startupDelay = previousDelay }()
+
+	harness := newServiceHarness(t, []Line{harnessLine("line-1", "gpt-4.1")})
+	harness.service.SetSettings(Settings{Startup: true, Interval: time.Hour})
+	harness.service.Start(context.Background())
+	defer harness.service.Stop()
+	harness.service.SetSettings(Settings{Interval: time.Hour})
+	// Let the startup delay expire before stopping, so cancellation cannot hide
+	// a request incorrectly sent using the settings captured at Start.
+	time.Sleep(2 * startupDelay)
+	harness.service.Stop()
+	if calls := harness.probeCalls(); calls != 0 {
+		t.Fatalf("probes = %d, want no startup requests after disabling", calls)
 	}
 }
 
