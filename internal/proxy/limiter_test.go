@@ -285,3 +285,39 @@ func TestEnginePlacesARequestOnAKeyWithRoom(t *testing.T) {
 		t.Fatalf("upstreams served %d/%d requests, want the request on the free key only", busy.requests, free.requests)
 	}
 }
+
+func TestEngineUsesAnotherUpstreamWhenPreferredChannelIsFull(t *testing.T) {
+	preferred := newAnsweringServer(t, 0)
+	backup := newAnsweringServer(t, 0)
+	limiter := concurrency.NewLimiter()
+	preferredLine := domain.Channel{
+		ID: "preferred-line", BaseURL: preferred.URL, APIKey: "preferred-key", Enabled: true,
+		SiteID: 1, SitePriority: 10, Weight: 1, ChannelConcurrency: 1,
+	}
+	backupLine := domain.Channel{
+		ID: "backup-line", BaseURL: backup.URL, APIKey: "backup-key", Enabled: true,
+		SiteID: 2, Weight: 1,
+	}
+	selector := router.NewMemorySelector(routeFor(nil, preferredLine, backupLine))
+	selector.SetConcurrencyLimiter(limiter)
+	engine := Engine{Selector: selector, Client: &http.Client{}, Limiter: limiter}
+
+	// Simulate another request already occupying the preferred model line.
+	release, ok := limiter.Acquire(preferredLine)
+	if !ok {
+		t.Fatal("Acquire() = false for the initially free preferred line")
+	}
+	defer release()
+
+	result, err := engine.Forward(context.Background(), limitedRequest())
+	if err != nil {
+		t.Fatalf("Forward() error = %v, want the backup upstream to serve the request", err)
+	}
+	defer result.Response.Body.Close()
+	if result.Attempt.ChannelID != backupLine.ID {
+		t.Fatalf("attempt ran on channel %q, want backup channel %q", result.Attempt.ChannelID, backupLine.ID)
+	}
+	if preferred.requests != 0 || backup.requests != 1 {
+		t.Fatalf("preferred/backup served %d/%d requests, want 0/1", preferred.requests, backup.requests)
+	}
+}

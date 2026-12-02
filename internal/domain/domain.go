@@ -53,6 +53,10 @@ type Channel struct {
 	// line presenting one credential shares the one allowance, which is what
 	// makes a value of 1 mean "this key serves one request at a time".
 	KeyConcurrency int
+	// ChannelConcurrency is how many requests this model-and-key line may carry
+	// at the same time. Unlike KeyConcurrency, which is shared by all lines that
+	// present one credential, this allowance belongs to this individual line.
+	ChannelConcurrency int
 
 	// Routing identity. SiteID, AccountID and TokenID identify the upstream
 	// credential so downstream key exclusions can be applied.
@@ -740,30 +744,32 @@ type Selector interface {
 	HasCandidate(model string, policy RoutingPolicy) bool
 }
 
-// ErrChannelsBusy reports that every line that could serve a request is
-// momentarily at its key's concurrency limit. It is a throttle rather than a
+// ErrConcurrencyBusy reports that every line that could serve a request is
+// momentarily at its concurrency limit. It is a throttle rather than a
 // refusal: nothing about the configuration is wrong and no upstream has failed,
 // so the request waits for a slot instead of being answered with an error.
-var ErrChannelsBusy = errors.New("every eligible line is at its key's concurrency limit")
+var ErrConcurrencyBusy = errors.New("every eligible line is at its concurrency limit")
 
-// KeyConcurrencyLimiter counts the requests in flight through each upstream key,
-// so an upstream configured with a concurrency of N serves at most N requests per
-// key at a time and one configured with 1 serves one. A line whose concurrency is
-// zero is not limited.
+// ErrChannelsBusy is retained as an alias for callers that used the earlier
+// key-only name.
+var ErrChannelsBusy = ErrConcurrencyBusy
+
+// ConcurrencyLimiter counts requests against both credential-wide and individual
+// line limits. A zero limit leaves that scope unrestricted.
 //
-// The selector asks Busy so a request is placed on a key that has room, and the
-// engine takes the slot with Acquire before it dispatches; both work from the same
-// counter, so a line the selector skipped is one the engine would have refused.
-type KeyConcurrencyLimiter interface {
-	// Busy reports whether the line's key is already at its limit.
+// The selector asks Busy so a request is placed on a line with room, and the
+// engine takes the slots with Acquire before it dispatches; both work from the same
+// counters, so a line the selector skipped is one the engine would have refused.
+type ConcurrencyLimiter interface {
+	// Busy reports whether either the line's key or the line itself is at its limit.
 	Busy(channel Channel) bool
-	// Acquire takes one slot of the line's key, answering the release to call
-	// when the request is over. It answers false when the key is at its limit,
+	// Acquire takes one slot in each configured scope, answering the release to call
+	// when the request is over. It answers false when either scope is at its limit,
 	// which is the race the selector cannot close: two attempts may be chosen for
-	// one key between the two calls.
+	// one line between the two calls.
 	Acquire(channel Channel) (release func(), ok bool)
 	// Wake returns a channel that is closed when a slot is handed back. A caller
-	// takes it before it asks whether a key is busy, so a release that lands while
+	// takes it before it asks whether a scope is busy, so a release that lands while
 	// it is asking is not missed.
 	Wake() <-chan struct{}
 	// Wait blocks until that channel is closed, or the context ends. It reports
@@ -771,6 +777,9 @@ type KeyConcurrencyLimiter interface {
 	// whose caller hung up answers with.
 	Wait(ctx context.Context, wake <-chan struct{}) error
 }
+
+// KeyConcurrencyLimiter is retained as an alias for existing embedders.
+type KeyConcurrencyLimiter = ConcurrencyLimiter
 
 // FailureObserver receives attempt outcomes so future selectors can implement cooldowns.
 type FailureObserver interface {

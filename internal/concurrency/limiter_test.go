@@ -92,6 +92,50 @@ func TestLimiterCountsAKeyAcrossItsLines(t *testing.T) {
 	}
 }
 
+func TestLimiterCountsEachChannelLineIndependently(t *testing.T) {
+	limiter := NewLimiter()
+	first := domain.Channel{ID: "model-a", SiteID: 1, APIKey: "shared", ChannelConcurrency: 1}
+	second := domain.Channel{ID: "model-b", SiteID: 1, APIKey: "shared", ChannelConcurrency: 1}
+
+	release, ok := limiter.Acquire(first)
+	if !ok {
+		t.Fatal("Acquire() = false on a free channel")
+	}
+	if !limiter.Busy(first) {
+		t.Fatal("Busy() = false after the channel reached its limit")
+	}
+	if limiter.Busy(second) {
+		t.Fatal("Busy() = true for another channel using the same key")
+	}
+	secondRelease, ok := limiter.Acquire(second)
+	if !ok {
+		t.Fatal("Acquire() = false for another channel using the same key")
+	}
+	if _, ok := limiter.Acquire(first); ok {
+		t.Fatal("Acquire() = true while the first channel was at its limit")
+	}
+	release()
+	secondRelease()
+}
+
+func TestLimiterAppliesKeyAndChannelLimitsTogether(t *testing.T) {
+	limiter := NewLimiter()
+	first := domain.Channel{ID: "model-a", SiteID: 1, APIKey: "shared", KeyConcurrency: 1, ChannelConcurrency: 2}
+	second := domain.Channel{ID: "model-b", SiteID: 1, APIKey: "shared", KeyConcurrency: 1, ChannelConcurrency: 2}
+
+	release, ok := limiter.Acquire(first)
+	if !ok {
+		t.Fatal("Acquire() = false on a free key and channel")
+	}
+	if _, ok := limiter.Acquire(second); ok {
+		t.Fatal("Acquire() = true while the shared key was at its limit")
+	}
+	release()
+	if _, ok := limiter.Acquire(second); !ok {
+		t.Fatal("Acquire() = false after the shared key's slot was released")
+	}
+}
+
 // A line whose upstream sets no concurrency is not limited at all, which is what
 // every upstream did before the setting existed.
 func TestLimiterLeavesAnUnlimitedKeyAlone(t *testing.T) {

@@ -1,17 +1,14 @@
-// Package concurrency bounds how many requests may be in flight through one
-// upstream key at a time.
+// Package concurrency bounds how many requests may be in flight through an
+// upstream key or one model-and-key line at a time.
 //
-// An operator sets a per-key concurrency on an upstream — a value of 1 means that
-// key serves one request at a time — and the gateway enforces it here. The
-// counting lives in this package so the two parties that need it work from the
-// same numbers: the selector, which places a request on a key that has room, and
-// the engine, which takes the slot before it dispatches and hands it back when the
-// answer is over.
+// An operator can set a concurrency per key or per channel line — a value of 1
+// means that scope serves one request at a time — and the gateway enforces it
+// here. The selector skips full scopes, and the engine takes and releases slots
+// against the same counter as each request is dispatched and completed.
 //
-// A limit belongs to a credential rather than to a line. One upstream key is one
-// account, and every line presenting it — the same key on several routes — shares
-// the one allowance, which is what makes "one request at a time" mean the key and
-// not one route of it.
+// A key limit belongs to a credential, so every line presenting that key shares
+// one allowance. A channel limit belongs to one line, so another model or key has
+// its own allowance.
 package concurrency
 
 import (
@@ -21,7 +18,7 @@ import (
 	"github.com/yhw5231/fluxgate/internal/domain"
 )
 
-// Limiter counts the requests in flight through each upstream key.
+// Limiter counts the requests in flight through each configured scope.
 //
 // It is safe for concurrent use and its zero value is not usable: build one with
 // NewLimiter.
@@ -44,59 +41,81 @@ func NewLimiter() *Limiter {
 	}
 }
 
-// Busy reports whether the line's key is already at the limit the line carries.
+// Busy reports whether the line's key or the line itself is at the limit it carries.
 // A line whose upstream sets no concurrency — and a limiter that was never built,
 // which a test or an embedder may pass — is never busy.
 func (l *Limiter) Busy(channel domain.Channel) bool {
-	if l == nil || channel.KeyConcurrency <= 0 {
+	if l == nil || (channel.KeyConcurrency <= 0 && channel.ChannelConcurrency <= 0) {
 		return false
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return l.inFlight[channel.CredentialKey()] >= channel.KeyConcurrency
+	return (channel.KeyConcurrency > 0 && l.inFlight[keyScope(channel)] >= channel.KeyConcurrency) ||
+		(channel.ChannelConcurrency > 0 && l.inFlight[channelScope(channel)] >= channel.ChannelConcurrency)
 }
 
-// Acquire takes one slot of the line's key and answers the release to call when
-// the request is over. It answers false when the key is at its limit, which is
-// the race the selector cannot close: two requests can be chosen for one key
+// Acquire takes the configured key and channel slots and answers the release to
+// call when the request is over. It answers false when either scope is at its
+// limit, which is the race the selector cannot close: two requests can be chosen
 // between being chosen and being taken. The release is safe to call more than
 // once and from any goroutine, because the body of an answer is closed wherever
 // the answer itself ends.
 func (l *Limiter) Acquire(channel domain.Channel) (func(), bool) {
-	if l == nil || channel.KeyConcurrency <= 0 {
+	if l == nil || (channel.KeyConcurrency <= 0 && channel.ChannelConcurrency <= 0) {
 		return func() {}, true
 	}
-	key := channel.CredentialKey()
+	keys := make([]string, 0, 2)
+	if channel.KeyConcurrency > 0 {
+		keys = append(keys, keyScope(channel))
+	}
+	if channel.ChannelConcurrency > 0 {
+		keys = append(keys, channelScope(channel))
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.inFlight[key] >= channel.KeyConcurrency {
+	if channel.KeyConcurrency > 0 && l.inFlight[keyScope(channel)] >= channel.KeyConcurrency {
 		return nil, false
 	}
-	l.inFlight[key]++
+	if channel.ChannelConcurrency > 0 && l.inFlight[channelScope(channel)] >= channel.ChannelConcurrency {
+		return nil, false
+	}
+	for _, key := range keys {
+		l.inFlight[key]++
+	}
 	var once sync.Once
 	return func() {
-		once.Do(func() { l.release(key) })
+		once.Do(func() { l.release(keys) })
 	}, true
 }
 
-// release hands one slot back and wakes whoever is waiting for one.
-func (l *Limiter) release(key string) {
+func keyScope(channel domain.Channel) string {
+	return "\x00key\x00" + channel.CredentialKey()
+}
+
+func channelScope(channel domain.Channel) string {
+	return "\x00channel\x00" + channel.ID
+}
+
+// release hands one slot back in every scope the request acquired and wakes
+// whoever is waiting for one.
+func (l *Limiter) release(keys []string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.inFlight[key] <= 1 {
-		// The key holds nothing any more, so its counter goes with the slot: a
-		// gateway that cycles through many keys does not accumulate an entry for
-		// every credential it has ever used.
-		delete(l.inFlight, key)
-	} else {
-		l.inFlight[key]--
+	for _, key := range keys {
+		if l.inFlight[key] <= 1 {
+			// A scope holds nothing any more, so its counter goes with the slot: a
+			// gateway that cycles through many keys does not accumulate old entries.
+			delete(l.inFlight, key)
+		} else {
+			l.inFlight[key]--
+		}
 	}
 	close(l.released)
 	l.released = make(chan struct{})
 }
 
 // Wake returns the channel that is closed when the next slot is handed back. A
-// caller takes it before it asks whether a key is busy, so a release that happens
+// caller takes it before it asks whether a scope is busy, so a release that happens
 // while the question is being answered — between asking and waiting — is not
 // missed: the channel it holds is closed by that release, and its wait returns at
 // once instead of sleeping until some later release that may never come.
@@ -135,8 +154,18 @@ func (l *Limiter) InFlight(channel domain.Channel) int {
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return l.inFlight[channel.CredentialKey()]
+	return l.inFlight[keyScope(channel)]
+}
+
+// ChannelInFlight reports how many requests the individual line is carrying.
+func (l *Limiter) ChannelInFlight(channel domain.Channel) int {
+	if l == nil {
+		return 0
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.inFlight[channelScope(channel)]
 }
 
 // The limiter is what the engine holds the slots with.
-var _ domain.KeyConcurrencyLimiter = (*Limiter)(nil)
+var _ domain.ConcurrencyLimiter = (*Limiter)(nil)

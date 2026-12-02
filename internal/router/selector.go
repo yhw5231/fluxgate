@@ -35,13 +35,16 @@ var (
 	ErrModelNotRoutable = errors.New("no enabled route matches the requested model")
 )
 
-// KeyLimiter reports whether a line's key is already carrying as many requests as
-// its upstream allows. It is the selector's half of the per-key concurrency limit:
-// a line whose key is full is skipped so the request is placed on a key that has
-// room, and the engine takes the slot from the same limiter before dispatching.
-type KeyLimiter interface {
+// ConcurrencyLimiter reports whether a line's key or the line itself has reached
+// its configured limit. It is the selector's half of concurrency enforcement:
+// a full line is skipped so the request can use another eligible route, and the
+// engine takes the slot from the same limiter before dispatching.
+type ConcurrencyLimiter interface {
 	Busy(channel domain.Channel) bool
 }
+
+// KeyLimiter is kept as an alias for selector users that used the earlier name.
+type KeyLimiter = ConcurrencyLimiter
 
 // ChannelFilter can remove temporarily or permanently blocked channels at selection time.
 type ChannelFilter interface {
@@ -69,10 +72,10 @@ type MemorySelector struct {
 	mu     sync.Mutex
 	routes []domain.Route
 	filter ChannelFilter
-	// limiter reports which keys are at their concurrency limit. A selector that
-	// has none selects as if every key had room, and the engine's own acquire then
-	// enforces the limit on the key it was given.
-	limiter KeyLimiter
+	// limiter reports which keys or lines are at their concurrency limit. A selector
+	// that has none selects as if every scope had room, and the engine's own acquire
+	// then enforces the limit on the line it was given.
+	limiter ConcurrencyLimiter
 	random  *rand.Rand
 }
 
@@ -104,13 +107,18 @@ func (s *MemorySelector) SetRoutes(routes []domain.Route) {
 	s.routes = copied
 }
 
-// SetKeyLimiter installs the counter that says which keys are at their
-// concurrency limit. Like the routing table it is replaced in place, so the
+// SetConcurrencyLimiter installs the counter that says which keys or lines are at
+// their concurrency limit. Like the routing table it is replaced in place, so the
 // gateway needs no restart for the limit to shape selection.
-func (s *MemorySelector) SetKeyLimiter(limiter KeyLimiter) {
+func (s *MemorySelector) SetConcurrencyLimiter(limiter ConcurrencyLimiter) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.limiter = limiter
+}
+
+// SetKeyLimiter is kept as an alias for callers that used the earlier name.
+func (s *MemorySelector) SetKeyLimiter(limiter KeyLimiter) {
+	s.SetConcurrencyLimiter(limiter)
 }
 
 // Select resolves a channel for the requested model, applying the downstream
@@ -127,11 +135,11 @@ func (s *MemorySelector) Select(request domain.SelectionRequest) (domain.Selecti
 	eligible, busy := s.candidates(route, request, displayNameMatches(request.Model, route.DisplayName))
 	if len(eligible) == 0 {
 		if len(busy) > 0 {
-			// Every line that could serve the request is at its key's concurrency
+			// Every line that could serve the request is at its concurrency
 			// limit. Nothing is broken and no upstream has failed, so this is
 			// reported as its own condition: the engine waits for a slot and asks
 			// again rather than answering the caller with an error.
-			return domain.Selection{}, domain.ErrChannelsBusy
+			return domain.Selection{}, domain.ErrConcurrencyBusy
 		}
 		return domain.Selection{}, ErrNoChannel
 	}
@@ -349,13 +357,13 @@ func (s *MemorySelector) channelsFor(route domain.Route) []domain.Channel {
 }
 
 // candidates lists the channels of a matched route that may serve the request,
-// split into the ones whose key has room right now and the ones that are at their
-// key's concurrency limit. A line held out of rotation for any other reason — a
+// split into the ones whose concurrency scopes have room right now and the ones
+// that are at a configured limit. A line held out of rotation for any other reason — a
 // disabled line, a circuit, an exclusion — is in neither list.
 //
 // The two lists are what makes a throttle different from a refusal: a request with
-// no line in the first list but a line in the second is waiting behind a key that
-// is busy, which the engine answers by waiting for a slot.
+// no line in the first list but a line in the second is waiting behind a busy
+// scope, which the engine answers by waiting for a slot.
 func (s *MemorySelector) candidates(route domain.Route, request domain.SelectionRequest, bypassSourceModel bool) (available, busy []domain.Channel) {
 	channels := s.channelsFor(route)
 	available = make([]domain.Channel, 0, len(channels))
@@ -396,7 +404,7 @@ func (s *MemorySelector) candidates(route domain.Route, request domain.Selection
 		if s.filter != nil && s.filter.IsBlocked(channel, ActualModel(request.Model, route, channel)) {
 			continue
 		}
-		// A key at its concurrency limit is still a line the request could reach a
+		// A line at its concurrency limit is still one the request could reach a
 		// moment from now, so it is kept apart rather than dropped.
 		if s.limiter != nil && s.limiter.Busy(channel) {
 			busy = append(busy, channel)

@@ -79,11 +79,14 @@ const (
 	// rather than a property of the address.
 	upstreamKeyConcurrencySetting = "gateway.upstream_key_concurrency"
 
-	// maxUpstreamKeyConcurrency bounds the per-key concurrency a write may store. A
-	// limit is a throttle, so a number no real workload reaches is a typo rather
-	// than a policy; the bound keeps one from turning into a limit that never
-	// applies and leaving an operator to believe it does.
-	maxUpstreamKeyConcurrency = 10000
+	// upstreamChannelConcurrencySetting names the settings row that records how
+	// many requests one model-and-key line may carry at a time.
+	upstreamChannelConcurrencySetting = "gateway.upstream_channel_concurrency"
+
+	// maxUpstreamConcurrency bounds either concurrency scope a write may store. A
+	// number no real workload reaches is a typo rather than a policy; the bound
+	// keeps one from becoming a limit that never applies.
+	maxUpstreamConcurrency = 10000
 
 	// upstreamChannelWeight is the weight a generated channel carries, which is
 	// the share of the upstream's requests that key takes when the upstream
@@ -176,7 +179,9 @@ var upstreamResource = Resource{
 		// beside the key mode and the cooldown mode because it answers the third
 		// question about a key: which one answers, how it is taken out of rotation,
 		// and how much of it a request may use at once.
-		{Name: "key_concurrency", Kind: KindInt, Synthetic: true, Validate: validateKeyConcurrency},
+		{Name: "key_concurrency", Kind: KindInt, Synthetic: true, Validate: validateConcurrency},
+		// How many requests at a time each generated model-and-key line may carry.
+		{Name: "channel_concurrency", Kind: KindInt, Synthetic: true, Validate: validateConcurrency},
 		{Name: "models", Kind: KindJSONArray, Synthetic: true, MaxLength: 65536, Validate: validateStringList},
 		{Name: "model_mapping", Kind: KindJSONObject, Synthetic: true, MaxLength: 32768, Validate: validateModelMapping},
 	},
@@ -274,6 +279,11 @@ func applyUpstream(ctx context.Context, tx *sql.Tx, siteID int64, values map[str
 	}
 	if raw, present := values["key_concurrency"]; present {
 		if err := applyUpstreamKeyConcurrency(ctx, tx, siteID, raw); err != nil {
+			return err
+		}
+	}
+	if raw, present := values["channel_concurrency"]; present {
+		if err := applyUpstreamChannelConcurrency(ctx, tx, siteID, raw); err != nil {
 			return err
 		}
 	}
@@ -1068,7 +1078,7 @@ func parseUpstreamKeyConcurrencies(value string) (map[int64]int, error) {
 		}
 		// Zero is the default — a key nobody limited — so it is not stored and is
 		// not read back as a limit of zero.
-		if limit := int(number); limit > 0 && limit <= maxUpstreamKeyConcurrency {
+		if limit := int(number); limit > 0 && limit <= maxUpstreamConcurrency {
 			limits[siteID] = limit
 		}
 	}
@@ -1104,7 +1114,7 @@ func applyUpstreamKeyConcurrency(ctx context.Context, tx *sql.Tx, siteID int64, 
 		if err != nil {
 			return invalidField("key_concurrency", "a whole number is required")
 		}
-		if err := validateKeyConcurrency(number); err != nil {
+		if err := validateConcurrency(number); err != nil {
 			return invalidField("key_concurrency", "%s", err.Error())
 		}
 		limit = int(number)
@@ -1136,6 +1146,108 @@ func forgetUpstreamKeyConcurrency(ctx context.Context, tx *sql.Tx, siteID int64)
 	}
 	delete(limits, siteID)
 	return saveUpstreamKeyConcurrencies(ctx, tx, limits)
+}
+
+/* ===== Per-upstream channel concurrency =====
+ *
+ * A channel is one model-and-key line. Unlike a key limit shared by all of an
+ * upstream's models, this limit is counted independently for each line. */
+
+func upstreamChannelConcurrencies(ctx context.Context, db queryer) (map[int64]int, error) {
+	var value string
+	err := db.QueryRowContext(ctx, `SELECT COALESCE(value, '') FROM settings WHERE key = ?`, upstreamChannelConcurrencySetting).Scan(&value)
+	if errors.Is(err, sql.ErrNoRows) {
+		return map[int64]int{}, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read upstream channel concurrency: %w", err)
+	}
+	return parseUpstreamChannelConcurrencies(value)
+}
+
+func upstreamChannelConcurrenciesFrom(settings map[string]string) (map[int64]int, error) {
+	return parseUpstreamChannelConcurrencies(settings[upstreamChannelConcurrencySetting])
+}
+
+func parseUpstreamChannelConcurrencies(value string) (map[int64]int, error) {
+	limits := map[int64]int{}
+	trimmed := strings.TrimSpace(value)
+	if trimmed == "" || trimmed == "null" {
+		return limits, nil
+	}
+	var decoded map[string]any
+	if err := json.Unmarshal([]byte(trimmed), &decoded); err != nil {
+		return nil, fmt.Errorf("parse upstream channel concurrency: %w", err)
+	}
+	for key, entry := range decoded {
+		siteID, err := strconv.ParseInt(strings.TrimSpace(key), 10, 64)
+		if err != nil || siteID <= 0 {
+			continue
+		}
+		number, ok := entry.(float64)
+		if !ok || number != float64(int64(number)) {
+			continue
+		}
+		if limit := int(number); limit > 0 && limit <= maxUpstreamConcurrency {
+			limits[siteID] = limit
+		}
+	}
+	return limits, nil
+}
+
+func saveUpstreamChannelConcurrencies(ctx context.Context, tx *sql.Tx, limits map[int64]int) error {
+	if len(limits) == 0 {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM settings WHERE key = ?`, upstreamChannelConcurrencySetting); err != nil {
+			return fmt.Errorf("clear upstream channel concurrency: %w", err)
+		}
+		return nil
+	}
+	encoded, err := json.Marshal(limits)
+	if err != nil {
+		return fmt.Errorf("encode upstream channel concurrency: %w", err)
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO settings (key, value) VALUES (?, ?)
+		ON CONFLICT(key) DO UPDATE SET value = excluded.value`, upstreamChannelConcurrencySetting, string(encoded))
+	if err != nil {
+		return fmt.Errorf("store upstream channel concurrency: %w", err)
+	}
+	return nil
+}
+
+func applyUpstreamChannelConcurrency(ctx context.Context, tx *sql.Tx, siteID int64, raw any) error {
+	limit := 0
+	if raw != nil {
+		number, err := toInt64(raw)
+		if err != nil {
+			return invalidField("channel_concurrency", "a whole number is required")
+		}
+		if err := validateConcurrency(number); err != nil {
+			return invalidField("channel_concurrency", "%s", err.Error())
+		}
+		limit = int(number)
+	}
+	limits, err := upstreamChannelConcurrencies(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if limit <= 0 {
+		delete(limits, siteID)
+	} else {
+		limits[siteID] = limit
+	}
+	return saveUpstreamChannelConcurrencies(ctx, tx, limits)
+}
+
+func forgetUpstreamChannelConcurrency(ctx context.Context, tx *sql.Tx, siteID int64) error {
+	limits, err := upstreamChannelConcurrencies(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if _, present := limits[siteID]; !present {
+		return nil
+	}
+	delete(limits, siteID)
+	return saveUpstreamChannelConcurrencies(ctx, tx, limits)
 }
 
 /* ===== Read path ===== */
@@ -1187,6 +1299,10 @@ func decorateUpstreams(ctx context.Context, db queryer, rows []map[string]any) e
 	if err != nil {
 		return err
 	}
+	channelConcurrencies, err := upstreamChannelConcurrencies(ctx, db)
+	if err != nil {
+		return err
+	}
 	for _, row := range rows {
 		siteID, ok := row["id"].(int64)
 		if !ok {
@@ -1194,6 +1310,7 @@ func decorateUpstreams(ctx context.Context, db queryer, rows []map[string]any) e
 		}
 		row["priority"] = int64(priorities[siteID])
 		row["key_concurrency"] = int64(keyConcurrencies[siteID])
+		row["channel_concurrency"] = int64(channelConcurrencies[siteID])
 		accountID, err := upstreamAccountID(ctx, db, siteID)
 		if err != nil {
 			return err
@@ -1372,6 +1489,9 @@ func cascadeDeleteUpstream(ctx context.Context, tx *sql.Tx, siteID int64) (map[s
 		return nil, err
 	}
 	if err := forgetUpstreamKeyConcurrency(ctx, tx, siteID); err != nil {
+		return nil, err
+	}
+	if err := forgetUpstreamChannelConcurrency(ctx, tx, siteID); err != nil {
 		return nil, err
 	}
 	// A circuit filed under one of this upstream's credentials is about an account

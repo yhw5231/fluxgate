@@ -81,12 +81,11 @@ type Engine struct {
 	// because a long answer would be cut off as if the upstream had failed. When
 	// zero, DefaultStreamIdleTimeout is used.
 	StreamIdleTimeout time.Duration
-	// Limiter counts the requests in flight through each upstream key, which is
-	// how an upstream's per-key concurrency is enforced. An attempt takes its key's
-	// slot before it is dispatched and hands it back when the answer is over; a
-	// request whose every line is at its limit waits for a slot rather than being
-	// refused. When nil, no key is limited.
-	Limiter domain.KeyConcurrencyLimiter
+	// Limiter counts requests in flight against an upstream key or an individual
+	// line. An attempt takes its configured slots before dispatch and hands them
+	// back when the answer is over; a request whose every line is at its limit waits
+	// for a slot rather than being refused. When nil, no scope is limited.
+	Limiter domain.ConcurrencyLimiter
 	// ResponseHeaderTimeout is the transport's response-header bound when one is
 	// configured, which is zero by default. It is carried here for one reason: the
 	// transport reports its expiry as a plain timeout, and a timeout that does not
@@ -403,12 +402,12 @@ func (e *Engine) Forward(ctx context.Context, input domain.Request) (Result, err
 	return Result{Trace: trace}, finalError(lastFailure)
 }
 
-// selectSlot resolves the line one attempt runs on and takes that line's key's
-// concurrency slot, which is the two questions a per-key limit makes inseparable.
+// selectSlot resolves the line one attempt runs on and takes that line's
+// configured concurrency slots before returning the selection.
 //
-// A request whose every line is momentarily at its key's limit waits for a slot
+// A request whose every line is momentarily at its limit waits for a slot
 // and asks again, instead of being answered with an error: the limit is a throttle
-// the operator set on the key, not a fault in the request. The slot it takes is
+// the operator set on a scope, not a fault in the request. The slots it takes are
 // handed back by the caller when the attempt is over — when its answer is closed,
 // or immediately when nothing was sent.
 //
@@ -424,7 +423,7 @@ func (e *Engine) selectSlot(ctx context.Context, request domain.SelectionRequest
 		}
 		selection, err := e.Selector.Select(request)
 		if err != nil {
-			if limiter != nil && errors.Is(err, domain.ErrChannelsBusy) {
+			if limiter != nil && errors.Is(err, domain.ErrConcurrencyBusy) {
 				if waitErr := limiter.Wait(ctx, wake); waitErr != nil {
 					return domain.Selection{}, nil, waitErr
 				}
@@ -438,8 +437,8 @@ func (e *Engine) selectSlot(ctx context.Context, request domain.SelectionRequest
 		if release, ok := limiter.Acquire(selection.Channel); ok {
 			return selection, release, nil
 		}
-		// The line filled up between being chosen and being taken. Waiting for a
-		// slot and asking again also re-reads the routing table, which a console
+		// The selected scope filled up between being chosen and being taken. Waiting
+		// for a slot and asking again also re-reads the routing table, which a console
 		// write may have replaced in the meantime.
 		if waitErr := limiter.Wait(ctx, wake); waitErr != nil {
 			return domain.Selection{}, nil, waitErr

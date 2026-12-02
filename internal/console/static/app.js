@@ -532,6 +532,10 @@
         label: '密钥并发', type: 'number', step: '1', placeholder: '0',
         help: '每个密钥同时最多处理几个请求。1 表示这个上游的每个密钥同一时间只处理一个请求，其余请求排在后面等它空出来；留空或 0 表示不限制。额度按密钥算：同一个密钥在这个上游的所有模型上共用这一个额度，所以并发为 1 时几张不同的模型请求也会依次通过这个密钥。'
       },
+      channel_concurrency: {
+        label: '线路并发', type: 'number', step: '1', placeholder: '0',
+        help: '每条模型 + 密钥线路同时最多处理几个请求。1 表示同一条线路一次只处理一个请求；同一密钥的其他模型线路不受这个值影响。留空或 0 表示不限制。可以和密钥并发同时设置，请求必须同时满足两个上限。'
+      },
       models: { label: '模型', help: '勾选这个上游提供的模型，保存后网关自动建立路由。' },
       model_mapping: { label: '模型映射', help: '把客户端请求的模型名换成上游认识的模型名。' }
     },
@@ -872,8 +876,10 @@
     return limit > 0 ? limit : 0;
   }
 
-  function keyConcurrencyLabel(row) {
-    return '并发 ' + upstreamKeyConcurrency(row);
+  /* 一条模型 + 密钥线路自己的并发上限。0（或空）表示不限制。 */
+  function upstreamChannelConcurrency(row) {
+    var limit = number(row.channel_concurrency);
+    return limit > 0 ? limit : 0;
   }
 
   function upstreamKeysCell(row) {
@@ -884,7 +890,10 @@
     wrapper.appendChild(tag(cdModeLabel(row.key_cd_mode)));
     // 并发上限只在设置过时占一个标签：没设置是默认状态，不必每个上游都写一遍。
     if (upstreamKeyConcurrency(row) > 0) {
-      wrapper.appendChild(tag(keyConcurrencyLabel(row)));
+      wrapper.appendChild(tag('密钥并发 ' + upstreamKeyConcurrency(row)));
+    }
+    if (upstreamChannelConcurrency(row) > 0) {
+      wrapper.appendChild(tag('线路并发 ' + upstreamChannelConcurrency(row)));
     }
     return wrapper;
   }
@@ -1081,8 +1090,12 @@
       '一条线路连续失败到阈值会进入冷却，冷却到期后失败计数继续累加，所以它再失败一次就会重新冷却，冷却时长每次翻倍直到上限。' +
       (upstreamKeyConcurrency(row) > 0
         ? '每个密钥同时最多处理 ' + upstreamKeyConcurrency(row) + ' 个请求' +
-          (upstreamKeyConcurrency(row) === 1 ? '，也就是说一个密钥同一时间只处理一个，其余请求排队等它空出来。' : '。')
-        : '密钥并发没有设置：每个密钥同时处理多少个请求都不受网关限制。')));
+          (upstreamKeyConcurrency(row) === 1 ? '，也就是说一个密钥同一时间只处理一个。' : '。')
+        : '密钥并发没有设置。') +
+      (upstreamChannelConcurrency(row) > 0
+        ? '每条模型 + 密钥线路同时最多处理 ' + upstreamChannelConcurrency(row) + ' 个请求。'
+        : '线路并发没有设置。') +
+      '超过任一上限时会尝试其他有余量的线路；如果都已满，请求会等待空位。'));
     wrapper.appendChild(lineDetailTable(lines, LINE_LEADING_MODEL));
     wrapper.appendChild(element('p', 'detail-note',
       '点击「检测模型」可使用对应密钥检查该模型；「检测」和「检测全部」会检查每个模型的线路。停用或冷却不影响手动检测，检测不会改变线路状态。'));

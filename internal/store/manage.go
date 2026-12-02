@@ -1295,11 +1295,10 @@ func validatePositive(value any) error {
 // normalization step so the rejection carries a reason code.
 var errMustBePositive = errors.New("must be greater than zero")
 
-// validateKeyConcurrency bounds the per-key concurrency an upstream may be given.
-// Zero is meaningful — it leaves the key unlimited, which is what every upstream
-// did before the setting existed — so only a negative value is refused, together
-// with the number beyond which no real workload could be the intent.
-func validateKeyConcurrency(value any) error {
+// validateConcurrency bounds the per-key or per-line concurrency an upstream may
+// be given. Zero leaves that scope unlimited, so only negative values and numbers
+// beyond any plausible limit are refused.
+func validateConcurrency(value any) error {
 	number, ok := value.(int64)
 	if !ok {
 		return errors.New("a whole number is required")
@@ -1307,8 +1306,8 @@ func validateKeyConcurrency(value any) error {
 	if number < 0 {
 		return errors.New("must be zero or more")
 	}
-	if number > maxUpstreamKeyConcurrency {
-		return fmt.Errorf("must be %d or less", maxUpstreamKeyConcurrency)
+	if number > maxUpstreamConcurrency {
+		return fmt.Errorf("must be %d or less", maxUpstreamConcurrency)
 	}
 	return nil
 }

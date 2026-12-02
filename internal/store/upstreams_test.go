@@ -702,7 +702,7 @@ func TestUpstreamKeyConcurrencyIsStoredAndLoadedOntoItsLines(t *testing.T) {
 
 	// A limit is a whole number of requests: a negative one and one beyond any real
 	// workload are refused rather than stored and never applied.
-	for _, rejected := range []int64{-1, maxUpstreamKeyConcurrency + 1} {
+	for _, rejected := range []int64{-1, maxUpstreamConcurrency + 1} {
 		_, err := store.UpdateResource(context.Background(), "upstreams", siteID, map[string]any{"key_concurrency": rejected})
 		if err == nil {
 			t.Fatalf("UpdateResource(key_concurrency: %d) was accepted", rejected)
@@ -727,6 +727,80 @@ func TestUpstreamKeyConcurrencyIsStoredAndLoadedOntoItsLines(t *testing.T) {
 	}
 	if _, present := limits[siteID]; present {
 		t.Fatalf("key concurrency = %v, want the deleted upstream forgotten", limits)
+	}
+}
+
+func TestUpstreamChannelConcurrencyIsStoredAndLoadedOntoEachLine(t *testing.T) {
+	store := prepareUpstreamStore(t)
+	row := createUpstream(t, store, map[string]any{
+		"name": "PerLine", "url": "https://api.example.com",
+		"channel_concurrency": int64(2),
+		"keys":                []any{"shared-key"}, "models": []any{"gpt-4.1", "gpt-4.1-mini"},
+	})
+	if row["channel_concurrency"] != int64(2) {
+		t.Fatalf("channel_concurrency = %#v, want 2", row["channel_concurrency"])
+	}
+	siteID := row["id"].(int64)
+
+	loaded, err := store.LoadConfiguration(context.Background())
+	if err != nil {
+		t.Fatalf("LoadConfiguration() error = %v", err)
+	}
+	lines := 0
+	for _, channel := range loaded.Channels {
+		if channel.SiteID != siteID {
+			continue
+		}
+		lines++
+		if channel.ChannelConcurrency != 2 {
+			t.Fatalf("loaded channel %s ChannelConcurrency = %d, want 2", channel.ID, channel.ChannelConcurrency)
+		}
+	}
+	if lines != 2 {
+		t.Fatalf("loaded %d lines for upstream, want one per selected model", lines)
+	}
+
+	plain := createUpstream(t, store, map[string]any{
+		"name": "UnlimitedLine", "url": "https://api.other.com", "keys": []any{"key"}, "models": []any{"gpt-4.1"},
+	})
+	if plain["channel_concurrency"] != int64(0) {
+		t.Fatalf("channel_concurrency = %#v, want 0 when it is not set", plain["channel_concurrency"])
+	}
+
+	updated, err := store.UpdateResource(context.Background(), "upstreams", siteID, map[string]any{"channel_concurrency": int64(3)})
+	if err != nil {
+		t.Fatalf("UpdateResource(channel_concurrency) error = %v", err)
+	}
+	if updated["channel_concurrency"] != int64(3) {
+		t.Fatalf("channel_concurrency = %#v after update, want 3", updated["channel_concurrency"])
+	}
+	loaded, err = store.LoadConfiguration(context.Background())
+	if err != nil {
+		t.Fatalf("LoadConfiguration() after update error = %v", err)
+	}
+	for _, channel := range loaded.Channels {
+		if channel.SiteID == siteID && channel.ChannelConcurrency != 3 {
+			t.Fatalf("loaded channel %s ChannelConcurrency = %d after update, want 3", channel.ID, channel.ChannelConcurrency)
+		}
+	}
+
+	for _, rejected := range []int64{-1, maxUpstreamConcurrency + 1} {
+		_, err := store.UpdateResource(context.Background(), "upstreams", siteID, map[string]any{"channel_concurrency": rejected})
+		var validation ValidationError
+		if !errors.As(err, &validation) || validation.Field != "channel_concurrency" {
+			t.Fatalf("UpdateResource(channel_concurrency: %d) error = %v, want channel_concurrency validation error", rejected, err)
+		}
+	}
+
+	if _, err := store.DeleteResource(context.Background(), "upstreams", siteID); err != nil {
+		t.Fatalf("DeleteResource(upstreams) error = %v", err)
+	}
+	limits, err := upstreamChannelConcurrencies(context.Background(), store.db)
+	if err != nil {
+		t.Fatalf("upstreamChannelConcurrencies() error = %v", err)
+	}
+	if _, present := limits[siteID]; present {
+		t.Fatalf("channel concurrency = %v, want the deleted upstream forgotten", limits)
 	}
 }
 

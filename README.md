@@ -796,6 +796,8 @@ carries these synthetic fields: `keys` (a JSON array of strings, one per key, ma
 position), `key_mode` (`available_first` or `round_robin`), `key_cd_mode`
 (`key_cooldown` or `key_model_cooldown`, how a failing key leaves rotation),
 `key_concurrency` (how many requests one key may carry at once, `0` meaning unlimited),
+`channel_concurrency` (how many requests one model-and-key line may carry at once, `0`
+meaning unlimited),
 `models` (the exposed model
 names the upstream serves), `model_mapping` (a JSON object of exposed name to the
 name that upstream knows), and `priority` (the whole number selection compares first).
@@ -810,12 +812,15 @@ one model a platform serves from two channel groups is one route with a line per
 `priority` is stored in the settings table under
 `gateway.upstream_priorities` as a JSON object of upstream id to whole number, because
 it is not a `sites` column; an upstream the object does not mention has priority `0`.
-`key_cd_mode` and `key_concurrency` are stored the same way, under
-`gateway.upstream_cd_modes` and `gateway.upstream_key_concurrency`: a per-key limit
-belongs to the accounts of an upstream rather than to one of its lines, so it is
-recorded once per upstream and loaded onto every line that upstream serves. A
-`key_concurrency` of `0`, or an empty value, removes the entry and leaves the keys
-unlimited.
+`key_cd_mode`, `key_concurrency`, and `channel_concurrency` are stored under
+`gateway.upstream_cd_modes`, `gateway.upstream_key_concurrency`, and
+`gateway.upstream_channel_concurrency`. The per-key limit is shared by all model
+lines presenting that upstream credential; the per-channel limit is counted
+independently for each model-and-key line. Both limits can be active at once, in
+which case a request must fit under both. A value of `0`, or an empty value, removes
+the corresponding entry and leaves that scope unlimited. When a line reaches either
+limit, the selector prefers another eligible line with capacity; if every eligible
+line is full, the request waits for a slot.
 The tables themselves remain addressable one by one for a detail the form
 does not show, such as a forced endpoint or a per-key proxy.
 

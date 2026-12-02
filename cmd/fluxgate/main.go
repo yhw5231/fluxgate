@@ -178,14 +178,14 @@ func run(parent context.Context, logger *slog.Logger) error {
 	// rather than replaced, so a request already in flight finishes with the
 	// configuration it started with.
 	//
-	// An upstream may limit each of its keys to a number of requests at a time. One
-	// counter serves both halves of that: the selector skips a key that is full so
-	// the request lands on a key with room, and the engine takes the slot before it
+	// An upstream may limit each key or individual line to a number of requests at a
+	// time. One counter serves both halves of that: the selector skips a full scope
+	// so the request can use another line, and the engine takes the slot before it
 	// dispatches. It lives for the whole process, because a slot is held by the
 	// attempt that took it and a console write must not lose one.
-	keyLimiter := concurrency.NewLimiter()
+	concurrencyLimiter := concurrency.NewLimiter()
 	selector := router.NewMemorySelectorWithFilter(configuration.Routes, circuitBreaker)
-	selector.SetKeyLimiter(keyLimiter)
+	selector.SetConcurrencyLimiter(concurrencyLimiter)
 	proxyResolver := buildProxyResolver(configuration)
 	// A pool hands each account its own exit address. The lease is acquired on the
 	// first request through that account and remembered, so the address an upstream
@@ -257,7 +257,7 @@ func run(parent context.Context, logger *slog.Logger) error {
 		MediaTransportPool:    mediaTransportPool,
 		StreamIdleTimeout:     cfg.StreamIdleTimeout,
 		ResponseHeaderTimeout: cfg.ResponseHeaderTimeout,
-		Limiter:               keyLimiter,
+		Limiter:               concurrencyLimiter,
 		Policy:                cfg.Retry,
 		Failover:              &cfg.Failover,
 	}

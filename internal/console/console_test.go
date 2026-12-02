@@ -1019,9 +1019,8 @@ func TestConsoleTogglesUpstreamStatusFromTheList(t *testing.T) {
 	}
 }
 
-// 每个密钥的并发是上游级的设置：表单里填一个数字，列表里只有真的设置过才标出来，
-// 默认不限。填 1 表示这个上游的每个密钥同一时间只处理一个请求，其余请求排队等待。
-func TestConsoleCarriesThePerKeyConcurrencySetting(t *testing.T) {
+// 密钥并发和线路并发是上游级设置：列表标出实际生效的范围与上限，默认不限。
+func TestConsoleCarriesThePerKeyAndPerChannelConcurrencySettings(t *testing.T) {
 	script := consoleScript(t)
 
 	for _, wanted := range []string{
@@ -1029,11 +1028,15 @@ func TestConsoleCarriesThePerKeyConcurrencySetting(t *testing.T) {
 		"label: '密钥并发'",
 		"同一时间只处理一个请求",
 		"function upstreamKeyConcurrency(",
-		"function keyConcurrencyLabel(",
+		"channel_concurrency: {",
+		"label: '线路并发'",
+		"function upstreamChannelConcurrency(",
 		// 没设置过的上游不占标签，设置过的才显示上限。
 		"if (upstreamKeyConcurrency(row) > 0) {",
-		// 展开的行说清楚这个上游的密钥现在能同时处理几个请求。
+		// 展开的行说清楚密钥和单条模型线路的上限。
 		"每个密钥同时最多处理 ",
+		"每条模型 + 密钥线路同时最多处理 ",
+		"尝试其他有余量的线路",
 	} {
 		if !strings.Contains(script, wanted) {
 			t.Errorf("console script is missing %q", wanted)
