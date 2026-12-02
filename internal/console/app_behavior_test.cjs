@@ -576,8 +576,10 @@ function testBreakerTable() {
 
 (async () => {
   const { ui } = loadConsole();
-  assert.equal(ui.upstreamAPILabel('claude'), 'Claude');
-  assert.match(ui.CHOICE_LABELS.upstream_api.claude, /Claude Messages/);
+  for (const [api, endpoint] of Object.entries({ chat_completions: '/v1/chat/completions', responses: '/v1/responses', claude: '/v1/messages' })) {
+    assert.equal(ui.upstreamAPILabel(api), endpoint);
+    assert.equal(ui.CHOICE_LABELS.upstream_api[api], endpoint);
+  }
   await testUpstreamProbe();
   await testSweep();
   await testChannelProbeFailure();

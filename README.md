@@ -395,7 +395,7 @@ upstreams:
 - **The conversational protocol can be stated.** 接口类型 names what an upstream's
   conversational endpoint really is. 跟随下游 (the default) sends the caller's own path
   through, which is how every upstream was reached before the setting existed;
-  Chat Completions, Responses, or Claude Messages makes the gateway call that protocol
+  `/v1/chat/completions`, `/v1/responses`, or `/v1/messages` makes the gateway call that protocol
   even when the caller used another one. The request is translated on the way out and
   the answer on the way back, including a streamed answer event by event. All three
   conversational endpoints support two-way conversion: `/v1/chat/completions`,
@@ -1382,7 +1382,7 @@ translated as needed, so the path in the server log is the protocol the upstream
 rather than the one the caller used. The setting says nothing about embeddings, images,
 or videos; those are always forwarded on their own path.
 
-For a Claude upstream, choose **Claude Messages（/v1/messages）** under 接口类型,
+For a Claude upstream, choose **`/v1/messages`** under 接口类型,
 enter its API root (for example, `https://api.anthropic.com`), credential, and model
 identifiers. Both Claude clients and OpenAI clients can then use their normal endpoints.
 Claude requests use the selected upstream key in `x-api-key`, with

@@ -426,7 +426,7 @@
     routing_strategy: { weighted: '加权随机', round_robin: '加权随机', stable_first: '固定优先' },
     key_mode: { available_first: '可用优先', round_robin: '加权随机' },
     key_cd_mode: { key_cooldown: '按 key 冷却', key_model_cooldown: '按 key + 模型冷却' },
-    upstream_api: { chat_completions: 'Chat Completions（/v1/chat/completions）', responses: 'Responses（/v1/responses）', claude: 'Claude Messages（/v1/messages）' },
+    upstream_api: { chat_completions: '/v1/chat/completions', responses: '/v1/responses', claude: '/v1/messages' },
     protocol: { http: 'HTTP', https: 'HTTPS', socks5: 'SOCKS5', socks5h: 'SOCKS5H' },
     mode: { strict: '严格固定', preferred: '固定优先' },
     sort: { cost: '价格', ttft: '首字延迟', tps: '吞吐' },
@@ -486,10 +486,7 @@
   /* 上游实际调用的对话接口：空值表示跟着调用方走，网关只改请求头和模型，
    * 不改协议；非空时网关会改用该接口，并在需要时转换请求与回答。 */
   function upstreamAPILabel(value) {
-    if (value === 'responses') { return 'Responses'; }
-    if (value === 'chat_completions') { return 'Chat'; }
-    if (value === 'claude') { return 'Claude'; }
-    return '跟随';
+    return CHOICE_LABELS.upstream_api[value] || '跟随';
   }
 
   /* 一条线路（一个上游密钥）的密钥模式，来自它所在路由的策略：可用优先的
@@ -513,7 +510,7 @@
       },
       upstream_api: {
         label: '接口类型', type: 'select', blankLabel: '跟随下游（不转换）', blankIsValue: true,
-        help: '这个上游实际使用的对话接口。跟随下游：按调用方请求的路径原样转发（默认）。选 Chat Completions、Responses 或 Claude Messages 后，网关会改用该接口；调用方使用其他协议时，请求和回答（含流式事件）会自动转换。支持三个对话接口互转，其余接口始终原样转发。'
+        help: '这个上游实际使用的对话接口。跟随下游：按调用方请求的路径原样转发（默认）。选 /v1/chat/completions、/v1/responses 或 /v1/messages 后，网关会改用该接口；调用方使用其他协议时，请求和回答（含流式事件）会自动转换。支持三个对话接口互转，其余接口始终原样转发。'
       },
       global_weight: { label: '权重', type: 'number', step: 'any', placeholder: '1', help: '优先级相同时按权重随机分配：权重越大，被选中的概率越高。' },
       priority: { label: '优先级', type: 'number', step: '1', placeholder: '0', help: '数值越大越先用：只要优先级更高的上游还有可用线路，请求就不会落到优先级更低的上游；优先级相同（默认 0）的按权重随机分配。' },
