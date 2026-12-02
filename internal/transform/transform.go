@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/yhw5231/fluxgate/internal/domain"
+	"github.com/yhw5231/fluxgate/internal/protocol"
 )
 
 // ApplyHeaders clones incoming headers, removes configured names, overlays configured values,
@@ -35,6 +36,9 @@ func ApplyHeadersWithProfile(source http.Header, profile map[string]string, rule
 	if result == nil {
 		result = make(http.Header)
 	}
+	// Remove alternate caller credentials before applying trusted upstream rules.
+	result.Del("X-Api-Key")
+	result.Del("Api-Key")
 	for name, value := range profile {
 		result.Set(name, value)
 	}
@@ -73,6 +77,27 @@ func ApplyHeadersWithProfile(source http.Header, profile map[string]string, rule
 		result.Set("Content-Type", "application/json")
 	}
 	return result
+}
+
+// ApplyProtocolHeaders authenticates the selected upstream using the protocol
+// actually being sent, including native Messages requests without conversion.
+func ApplyProtocolHeaders(headers http.Header, api, apiKey string) {
+	if api == "" {
+		return
+	}
+	if protocol.NormalizeAPI(api) != protocol.APIClaude {
+		headers.Del("Anthropic-Version")
+		headers.Del("Anthropic-Beta")
+		return
+	}
+	headers.Del("Authorization")
+	headers.Del("Api-Key")
+	if key := strings.TrimSpace(apiKey); key != "" {
+		headers.Set("X-Api-Key", key)
+	}
+	if strings.TrimSpace(headers.Get("Anthropic-Version")) == "" {
+		headers.Set("Anthropic-Version", "2023-06-01")
+	}
 }
 
 // profileHas reports whether a preset sends a header under this name, compared

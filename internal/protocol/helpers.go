@@ -92,9 +92,9 @@ func anyText(value any) string {
 			if !ok {
 				continue
 			}
-			text := stringField(part, "text")
+			text := rawString(part["text"])
 			if text == "" {
-				text = stringField(part, "refusal")
+				text = rawString(part["refusal"])
 			}
 			if text == "" {
 				continue

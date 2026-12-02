@@ -1,6 +1,6 @@
 # Fluxgate
 
-Fluxgate is a lightweight, independently deployable Go gateway that reads the existing upstream SQLite configuration and provides OpenAI-compatible proxy endpoints — chat, responses, embeddings, images and video — with bounded server-side retries, priority-then-weight routing, per-key concurrency limits, proxy selection, and persistent circuit-breaker state. A line can also state which conversational protocol its upstream really speaks, and the gateway translates between chat completions and the Responses API when a caller used the other one. It ships with an embedded management console that both shows the running state and edits that configuration: upstreams with their priorities, weights, keys and models, the routing the gateway derives from them, client keys, proxy profiles, and the retry, failover, and circuit-breaker policy the gateway applies while it runs.
+Fluxgate is a lightweight, independently deployable Go gateway that reads the existing upstream SQLite configuration and provides OpenAI-compatible and Claude Messages proxy endpoints — chat, responses, messages, embeddings, images and video — with bounded server-side retries, priority-then-weight routing, per-key concurrency limits, proxy selection, and persistent circuit-breaker state. A line can also state which conversational protocol its upstream really speaks, and the gateway translates between Chat Completions, the Responses API, and Claude Messages when a caller used another one. It ships with an embedded management console that both shows the running state and edits that configuration: upstreams with their priorities, weights, keys and models, the routing the gateway derives from them, client keys, proxy profiles, and the retry, failover, and circuit-breaker policy the gateway applies while it runs.
 
 This repository is where the standalone **UniGate** gateway (formerly `cline2api-go`)
 was merged into Fluxgate. UniGate's account-facing capabilities now live in this
@@ -395,14 +395,13 @@ upstreams:
 - **The conversational protocol can be stated.** 接口类型 names what an upstream's
   conversational endpoint really is. 跟随下游 (the default) sends the caller's own path
   through, which is how every upstream was reached before the setting existed;
-  Chat Completions or Responses makes the gateway call that protocol even when the caller
-  used the other one. The request is translated on the way out and the answer on the way
-  back, including a streamed answer event by event: a chat client can reach an upstream
-  that only serves the Responses API, and a Responses client can reach a chat-only one.
-  The translation carries the conversation, the tool calls, the output format, the token
-  budget, and the usage; only `/v1/chat/completions` and `/v1/responses` are translated,
-  while embeddings, images, videos, and the Anthropic messages route are always forwarded
-  exactly as they arrived.
+  Chat Completions, Responses, or Claude Messages makes the gateway call that protocol
+  even when the caller used another one. The request is translated on the way out and
+  the answer on the way back, including a streamed answer event by event. All three
+  conversational endpoints support two-way conversion: `/v1/chat/completions`,
+  `/v1/responses`, and `/v1/messages`. The translation carries text, images, function
+  calls and tool results, supported output formats, token budgets, and usage. Embeddings,
+  images-generation endpoints, and videos keep their own paths and payloads.
 - **Keys are pasted in one go.** One key per line, as many as needed. The stored
   keys are shown masked and are matched by position: an untouched line keeps the
   key it stands for, a changed line replaces it, an added line is stored, and a
@@ -1377,11 +1376,32 @@ the form, not the forced endpoint, so a probe before saving answers for what was
 
 `sites.upstream_api` names the conversational protocol the upstream serves: `responses`
 for an upstream that only has `/v1/responses`, `chat_completions` for one that only has
-`/v1/chat/completions`, and an empty value (跟随下游) to send the caller's own path
+`/v1/chat/completions`, `claude` for Anthropic's `/v1/messages`, and an empty value (跟随下游) to send the caller's own path
 through. When it is set, a conversational request is sent to that protocol's path and
 translated as needed, so the path in the server log is the protocol the upstream speaks
 rather than the one the caller used. The setting says nothing about embeddings, images,
-videos, or `/v1/messages`; those are always forwarded on their own path.
+or videos; those are always forwarded on their own path.
+
+For a Claude upstream, choose **Claude Messages（/v1/messages）** under 接口类型,
+enter its API root (for example, `https://api.anthropic.com`), credential, and model
+identifiers. Both Claude clients and OpenAI clients can then use their normal endpoints.
+Claude requests use the selected upstream key in `x-api-key`, with
+`anthropic-version: 2023-06-01` unless a caller or upstream header rule supplies
+another version. Conversion to an OpenAI upstream uses its bearer credential instead.
+The model-list discovery and account health probe also support Claude.
+
+When converting an OpenAI request without an output budget to Claude, the gateway
+supplies `max_tokens: 4096`, because Messages requires it. A caller's explicit
+`max_tokens`, `max_completion_tokens`, or `max_output_tokens` takes precedence;
+upstream body rules can override the converted budget. Native Messages requests keep
+their original body, including thinking settings, signed blocks, and provider extensions.
+Cross-protocol conversion supports portable text, URL/base64 images, custom function
+tools, tool results, and JSON-schema output. Claude server-side tools and unsupported
+content blocks cannot be converted; the gateway skips that line and may try another
+eligible line, or returns `400 request_not_convertible` if none can express the request.
+Signed thinking history is omitted when converting to an OpenAI conversation; Claude
+thinking output is exposed as `reasoning_content` to Chat Completions clients.
+Cache-read and cache-creation tokens are included in prompt usage accounting.
 
 ### Model names
 

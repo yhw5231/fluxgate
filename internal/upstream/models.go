@@ -239,6 +239,7 @@ func (c *Client) fetch(ctx context.Context, client *http.Client, endpoint string
 		return nil, fmt.Errorf("build model list request: %w", err)
 	}
 	httpRequest.Header.Set("Accept", "application/json")
+	httpRequest.Header.Set("Anthropic-Version", "2023-06-01")
 	if key := strings.TrimSpace(request.APIKey); key != "" {
 		httpRequest.Header.Set("Authorization", "Bearer "+key)
 		httpRequest.Header.Set("X-Api-Key", key)

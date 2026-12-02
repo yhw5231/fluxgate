@@ -137,7 +137,7 @@ var upstreamResource = Resource{
 		// reached before the setting existed; naming one lets the gateway call
 		// that protocol on a caller's behalf, translating the request and the
 		// answer when the caller used the other.
-		{Name: "upstream_api", Kind: KindText, MaxLength: 32, Choices: []string{protocol.APIChatCompletions, protocol.APIResponses}},
+		{Name: "upstream_api", Kind: KindText, MaxLength: 32, Choices: []string{protocol.APIChatCompletions, protocol.APIResponses, protocol.APIClaude}},
 		{Name: "platform", Kind: KindText, MaxLength: 64, DefaultValue: defaultPlatform},
 		// Priority is the upstream's own, and the first thing selection compares:
 		// a higher-priority upstream is used before a lower-priority one, and

@@ -300,19 +300,19 @@ func (p *Prober) question(line Line) (question, *url.URL, *http.Request, error) 
 		return question{}, nil, nil, fmt.Errorf("encode the probe request: %w", err)
 	}
 	// The question is written as a chat completion and translated when the line
-	// speaks the Responses API, so the probe asks exactly the shape a real request
+	// speaks Responses or Claude, so the probe asks exactly the shape a real request
 	// on that line would.
 	api := protocol.APIChatCompletions
-	if protocol.NormalizeAPI(line.UpstreamAPI) == protocol.APIResponses {
+	if upstreamAPI := protocol.NormalizeAPI(line.UpstreamAPI); upstreamAPI != "" && upstreamAPI != api {
 		converted, convertErr := protocol.ConvertRequest(protocol.Conversion{
 			From: protocol.APIChatCompletions,
-			To:   protocol.APIResponses,
+			To:   upstreamAPI,
 		}, body)
 		if convertErr != nil {
 			return question{}, nil, nil, fmt.Errorf("encode the probe request: %w", convertErr)
 		}
 		body = converted
-		api = protocol.APIResponses
+		api = upstreamAPI
 	}
 	// A channel that rewrites its request body needs those rules applied to the
 	// probe too. They are what a line's own upstream requires — a parameter it only
@@ -339,6 +339,7 @@ func (p *Prober) question(line Line) (question, *url.URL, *http.Request, error) 
 		line.APIKey,
 		"application/json",
 	)
+	transform.ApplyProtocolHeaders(request.Header, api, line.APIKey)
 	return asked, &target, request, nil
 }
 
@@ -428,7 +429,7 @@ func extractAnswer(body []byte) (string, bool) {
 	return "", false
 }
 
-// answerInJSON reads the reply text from the chat or Responses shape.
+// answerInJSON reads the reply text from Chat, Responses, or Claude Messages.
 func answerInJSON(raw []byte) (string, bool) {
 	var chat struct {
 		Choices []struct {
@@ -460,6 +461,23 @@ func answerInJSON(raw []byte) (string, bool) {
 					return text, true
 				}
 			}
+		}
+	}
+	var claude struct {
+		Content []struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		} `json:"content"`
+	}
+	if json.Unmarshal(raw, &claude) == nil {
+		var text strings.Builder
+		for _, block := range claude.Content {
+			if block.Type == "text" {
+				text.WriteString(block.Text)
+			}
+		}
+		if answer := strings.TrimSpace(text.String()); answer != "" {
+			return answer, true
 		}
 	}
 	return "", false

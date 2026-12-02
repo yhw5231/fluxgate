@@ -74,8 +74,8 @@ function loadConsole() {
   };
   const marker = /  if \(document\.readyState === 'loading'\)/;
   assert.match(original, marker, 'bootstrap marker must be unique and present');
-  const instrumented = original.replace(marker, `globalThis.consoleUnderTest={state,els,FIELDS,RESOURCES,breakerLineCell,breakerResetTarget,
-    runProbeSweep,probeUpstreamNow,probeChannelNow,resetLines,lineDetailRow,LINE_LEADING_MODEL,actionCell,buildField,createKeysField,createModelPicker,
+  const instrumented = original.replace(marker, `globalThis.consoleUnderTest={state,els,FIELDS,CHOICE_LABELS,RESOURCES,breakerLineCell,breakerResetTarget,
+    runProbeSweep,probeUpstreamNow,probeChannelNow,resetLines,lineDetailRow,LINE_LEADING_MODEL,actionCell,buildField,createKeysField,createModelPicker,upstreamAPILabel,
     openUpstreamHelp,closeUpstreamHelp,upstreamHelpKeydown,renderUpstreamHelp,renderBreakers,
     bindRequestPager,renderRequestPager,requestPages,requestsQuery,goToRequestPage,applyRequestLog,requestStatusBadge,
     stubEffects(effects){showNotice=effects.notice;showBanner=effects.banner;showAuth=effects.auth;refresh=effects.refresh;}};
@@ -575,6 +575,9 @@ function testBreakerTable() {
 }
 
 (async () => {
+  const { ui } = loadConsole();
+  assert.equal(ui.upstreamAPILabel('claude'), 'Claude');
+  assert.match(ui.CHOICE_LABELS.upstream_api.claude, /Claude Messages/);
   await testUpstreamProbe();
   await testSweep();
   await testChannelProbeFailure();

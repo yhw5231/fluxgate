@@ -1,5 +1,5 @@
-// Package protocol translates between the two OpenAI-compatible conversational
-// protocols the gateway serves: chat completions and the Responses API.
+// Package protocol translates between Chat Completions, Responses, and Claude
+// Messages, including streamed answers.
 //
 // A client reaches the gateway through one of them and an upstream may speak the
 // other. The gateway is the one party that knows both ends, so it translates the
@@ -8,8 +8,7 @@
 // learns which one its upstream chose; the operator states what a line speaks
 // once, on the line.
 //
-// Only these two protocols are translated. Embeddings, images, videos, and the
-// Anthropic messages route are forwarded as they arrived, because neither has a
+// Embeddings, images, and videos are forwarded as they arrived, because none has a
 // counterpart here: a line's protocol setting is a statement about the
 // conversational endpoints and nothing else.
 package protocol
@@ -33,12 +32,15 @@ const (
 	// APIResponses is the Responses API protocol, which some agents speak
 	// natively and some upstreams serve exclusively.
 	APIResponses = "responses"
+	// APIClaude is Anthropic's Claude Messages protocol.
+	APIClaude = "claude"
 )
 
-// The paths the two protocols live under on the gateway and on an upstream.
+// The paths the conversational protocols live under on the gateway and upstream.
 const (
 	PathChatCompletions = "/v1/chat/completions"
 	PathResponses       = "/v1/responses"
+	PathMessages        = "/v1/messages"
 )
 
 // ErrRequestConversion marks a request the gateway could not express in the
@@ -65,6 +67,8 @@ func NormalizeAPI(value string) string {
 		return APIChatCompletions
 	case APIResponses, "response", PathResponses:
 		return APIResponses
+	case APIClaude, "anthropic", "messages", "anthropic_messages", "claude_messages", PathMessages:
+		return APIClaude
 	}
 	return ""
 }
@@ -77,6 +81,8 @@ func APIForPath(path string) string {
 		return APIChatCompletions
 	case PathResponses, "/responses":
 		return APIResponses
+	case PathMessages, "/messages":
+		return APIClaude
 	}
 	return ""
 }
@@ -88,6 +94,8 @@ func PathForAPI(api string) string {
 		return PathChatCompletions
 	case APIResponses:
 		return PathResponses
+	case APIClaude:
+		return PathMessages
 	}
 	return ""
 }
@@ -147,6 +155,20 @@ func ConvertRequest(c Conversion, body []byte) ([]byte, error) {
 		converted, err = chatRequestToResponses(document)
 	case c.From == APIResponses && c.To == APIChatCompletions:
 		converted, err = responsesRequestToChat(document)
+	case c.From == APIChatCompletions && c.To == APIClaude:
+		converted, err = chatRequestToClaude(document)
+	case c.From == APIClaude && c.To == APIChatCompletions:
+		converted, err = claudeRequestToChat(document)
+	case c.From == APIResponses && c.To == APIClaude:
+		converted, err = responsesRequestToChat(document)
+		if err == nil {
+			converted, err = chatRequestToClaude(converted)
+		}
+	case c.From == APIClaude && c.To == APIResponses:
+		converted, err = claudeRequestToChat(document)
+		if err == nil {
+			converted, err = chatRequestToResponses(converted)
+		}
 	default:
 		err = fmt.Errorf("conversion from %s to %s is not supported", c.From, c.To)
 	}
@@ -240,6 +262,22 @@ func convertAnswer(c Conversion, raw []byte) ([]byte, error) {
 		return responsesAnswerToChat(raw)
 	case c.From == APIChatCompletions && c.To == APIResponses:
 		return chatAnswerToResponses(raw)
+	case c.From == APIClaude && c.To == APIChatCompletions:
+		return claudeAnswerToChat(raw)
+	case c.From == APIChatCompletions && c.To == APIClaude:
+		return chatAnswerToClaude(raw)
+	case c.From == APIClaude && c.To == APIResponses:
+		chat, err := claudeAnswerToChat(raw)
+		if err != nil {
+			return nil, err
+		}
+		return chatAnswerToResponses(chat)
+	case c.From == APIResponses && c.To == APIClaude:
+		chat, err := responsesAnswerToChat(raw)
+		if err != nil {
+			return nil, err
+		}
+		return chatAnswerToClaude(chat)
 	}
 	return nil, fmt.Errorf("conversion from %s to %s is not supported", c.From, c.To)
 }

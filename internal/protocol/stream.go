@@ -155,6 +155,16 @@ type streamConverter struct {
 
 // newStreamConverter wraps one streamed answer body.
 func newStreamConverter(c Conversion, source io.ReadCloser) io.ReadCloser {
+	// Reuse the existing Responses bridge, while keeping both stages lazy and
+	// bounded to events rather than buffering the answer.
+	if c.From == APIClaude && c.To == APIResponses {
+		chat := newStreamConverter(Conversion{From: APIClaude, To: APIChatCompletions}, source)
+		return newStreamConverter(Conversion{From: APIChatCompletions, To: APIResponses}, chat)
+	}
+	if c.From == APIResponses && c.To == APIClaude {
+		chat := newStreamConverter(Conversion{From: APIResponses, To: APIChatCompletions}, source)
+		return newStreamConverter(Conversion{From: APIChatCompletions, To: APIClaude}, chat)
+	}
 	var translator streamTranslator
 	switch {
 	case c.From == APIResponses && c.To == APIChatCompletions:
@@ -164,6 +174,10 @@ func newStreamConverter(c Conversion, source io.ReadCloser) io.ReadCloser {
 		}
 	case c.From == APIChatCompletions && c.To == APIResponses:
 		translator = &chatToResponsesTranslator{tools: make(map[int]*chatToolState)}
+	case c.From == APIClaude && c.To == APIChatCompletions:
+		translator = &claudeToChatTranslator{tools: make(map[int]int), arguments: make(map[int]bool), usage: make(map[string]any)}
+	case c.From == APIChatCompletions && c.To == APIClaude:
+		translator = &chatToClaudeTranslator{tools: make(map[int]int)}
 	default:
 		translator = &passthroughTranslator{}
 	}
@@ -273,7 +287,7 @@ func (t *responsesToChatTranslator) handle(event sseEvent) ([]byte, bool) {
 	case "response.in_progress":
 		return nil, false
 	case "response.output_text.delta":
-		if delta := stringField(payload, "delta"); delta != "" {
+		if delta := rawString(payload["delta"]); delta != "" {
 			t.text.WriteString(delta)
 			out := t.ensureRole()
 			out = append(out, chatDataFrame(t.chunk(map[string]any{"content": delta}, nil, nil))...)
@@ -283,7 +297,7 @@ func (t *responsesToChatTranslator) handle(event sseEvent) ([]byte, bool) {
 	case "response.output_text.done":
 		// A provider may state the whole text only here, without having sent it as
 		// deltas. What the client has not seen yet is relayed as one delta.
-		text := stringField(payload, "text")
+		text := rawString(payload["text"])
 		sent := t.text.String()
 		remaining := ""
 		switch {
@@ -321,7 +335,7 @@ func (t *responsesToChatTranslator) handle(event sseEvent) ([]byte, bool) {
 			callID = fmt.Sprintf("call_%d", chatIndex)
 		}
 		// Some providers state the arguments here rather than as deltas.
-		initialArgs := stringField(item, "arguments")
+		initialArgs := rawString(item["arguments"])
 		t.args[outputIndex] = initialArgs
 		call := map[string]any{
 			"index": chatIndex,
@@ -336,7 +350,7 @@ func (t *responsesToChatTranslator) handle(event sseEvent) ([]byte, bool) {
 		out = append(out, chatDataFrame(t.chunk(map[string]any{"tool_calls": []any{call}}, nil, nil))...)
 		return out, false
 	case "response.function_call_arguments.delta":
-		delta := stringField(payload, "delta")
+		delta := rawString(payload["delta"])
 		if delta == "" {
 			return nil, false
 		}
@@ -365,7 +379,7 @@ func (t *responsesToChatTranslator) handle(event sseEvent) ([]byte, bool) {
 		if !ok {
 			return nil, false
 		}
-		full := stringField(item, "arguments")
+		full := rawString(item["arguments"])
 		sent := t.args[outputIndex]
 		remaining := ""
 		switch {
@@ -582,7 +596,7 @@ func (t *chatToResponsesTranslator) handle(event sseEvent) ([]byte, bool) {
 		}
 		if delta, ok := object(choice["delta"]); ok {
 			if content, ok := delta["content"]; ok {
-				if text := anyText(content); text != "" {
+				if text := streamText(content); text != "" {
 					out = append(out, t.appendText(text)...)
 				}
 			}
@@ -706,7 +720,7 @@ func (t *chatToResponsesTranslator) appendToolCall(call map[string]any) []byte {
 		})...)
 	}
 	function, _ := object(call["function"])
-	if fragment := stringField(function, "arguments"); fragment != "" {
+	if fragment := rawString(function["arguments"]); fragment != "" {
 		state.arguments.WriteString(fragment)
 		out = append(out, t.frame("response.function_call_arguments.delta", map[string]any{
 			"item_id":      state.itemID,

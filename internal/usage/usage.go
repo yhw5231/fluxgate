@@ -199,14 +199,17 @@ type Tap struct {
 	source io.ReadCloser
 	stream bool
 
-	mu         sync.Mutex
-	body       bytes.Buffer
-	overflow   bool
-	pending    []byte
-	tail       []byte
-	prompt     int64
-	completion int64
-	found      bool
+	mu               sync.Mutex
+	body             bytes.Buffer
+	overflow         bool
+	pending          []byte
+	tail             []byte
+	prompt           int64
+	completion       int64
+	found            bool
+	claudeInput      int64
+	claudeCacheRead  int64
+	claudeCacheWrite int64
 }
 
 // NewTap wraps the body of an upstream answer. A streamed answer is scanned event
@@ -328,6 +331,47 @@ func (t *Tap) observeLine(line []byte) {
 	if !bytes.Contains(payload, []byte("usage")) {
 		return
 	}
+	// Messages splits usage between message_start (input) and message_delta
+	// (cumulative output). Merge fields instead of overwriting the input with
+	// the final event's omitted value.
+	var claude struct {
+		Type    string          `json:"type"`
+		Message json.RawMessage `json:"message"`
+		Usage   json.RawMessage `json:"usage"`
+	}
+	if json.Unmarshal(payload, &claude) == nil && (claude.Type == "message_start" || claude.Type == "message_delta") {
+		if claude.Type == "message_start" {
+			var message struct {
+				Usage json.RawMessage `json:"usage"`
+			}
+			if json.Unmarshal(claude.Message, &message) == nil {
+				claude.Usage = message.Usage
+			}
+		}
+		var counts struct {
+			Input      *int64 `json:"input_tokens"`
+			Output     *int64 `json:"output_tokens"`
+			CacheRead  *int64 `json:"cache_read_input_tokens"`
+			CacheWrite *int64 `json:"cache_creation_input_tokens"`
+		}
+		if json.Unmarshal(claude.Usage, &counts) == nil {
+			if counts.Input != nil {
+				t.claudeInput = *counts.Input
+			}
+			if counts.CacheRead != nil {
+				t.claudeCacheRead = *counts.CacheRead
+			}
+			if counts.CacheWrite != nil {
+				t.claudeCacheWrite = *counts.CacheWrite
+			}
+			t.prompt = t.claudeInput + t.claudeCacheRead + t.claudeCacheWrite
+			if counts.Output != nil {
+				t.completion = *counts.Output
+			}
+			t.found = t.found || t.prompt > 0 || t.completion > 0
+		}
+		return
+	}
 	prompt, completion, ok := parseUsageObject(payload)
 	if !ok {
 		// A Responses API event states the usage inside the response object it
@@ -366,6 +410,8 @@ func parseUsageObject(raw []byte) (int64, int64, bool) {
 			InputTokens      int64 `json:"input_tokens"`
 			OutputTokens     int64 `json:"output_tokens"`
 			TotalTokens      int64 `json:"total_tokens"`
+			CacheReadTokens  int64 `json:"cache_read_input_tokens"`
+			CacheWriteTokens int64 `json:"cache_creation_input_tokens"`
 		} `json:"usage"`
 	}
 	if err := json.Unmarshal(raw, &envelope); err != nil || envelope.Usage == nil {
@@ -376,6 +422,7 @@ func parseUsageObject(raw []byte) (int64, int64, bool) {
 	if prompt == 0 {
 		prompt = usage.InputTokens
 	}
+	prompt += usage.CacheReadTokens + usage.CacheWriteTokens
 	if completion == 0 {
 		completion = usage.OutputTokens
 	}

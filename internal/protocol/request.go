@@ -322,7 +322,7 @@ func chatContentToResponses(content any) (any, error) {
 		}
 		switch stringField(part, "type") {
 		case "text", "input_text", "output_text":
-			converted = append(converted, map[string]any{"type": "input_text", "text": stringField(part, "text")})
+			converted = append(converted, map[string]any{"type": "input_text", "text": rawString(part["text"])})
 		case "image_url":
 			url, detail := chatImage(part["image_url"])
 			if url == "" {
@@ -379,9 +379,9 @@ func responsesContentToChat(content any) (any, error) {
 		}
 		switch stringField(part, "type") {
 		case "input_text", "output_text", "text":
-			converted = append(converted, map[string]any{"type": "text", "text": stringField(part, "text")})
+			converted = append(converted, map[string]any{"type": "text", "text": rawString(part["text"])})
 		case "refusal":
-			converted = append(converted, map[string]any{"type": "text", "text": stringField(part, "refusal")})
+			converted = append(converted, map[string]any{"type": "text", "text": rawString(part["refusal"])})
 		case "input_image":
 			url, detail := chatImage(part["image_url"])
 			if url == "" {
@@ -422,7 +422,7 @@ func textPartsOnly(parts []any) (string, bool) {
 		if kind != "text" && kind != "input_text" {
 			return "", false
 		}
-		builder.WriteString(stringField(part, "text"))
+		builder.WriteString(rawString(part["text"]))
 	}
 	return builder.String(), true
 }
