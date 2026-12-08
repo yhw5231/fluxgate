@@ -22,6 +22,7 @@ import (
 	"github.com/yhw5231/fluxgate/internal/console"
 	"github.com/yhw5231/fluxgate/internal/domain"
 	"github.com/yhw5231/fluxgate/internal/policy"
+	"github.com/yhw5231/fluxgate/internal/protocol"
 	"github.com/yhw5231/fluxgate/internal/proxy"
 	"github.com/yhw5231/fluxgate/internal/proxypool"
 	"github.com/yhw5231/fluxgate/internal/router"
@@ -895,6 +896,37 @@ func (s *Server) handleProxy(endpoint proxyEndpoint) http.HandlerFunc {
 		})
 		record.Attempts = result.Trace.Attempts
 		if err != nil {
+			var turnLimit *proxy.ConversationTurnLimitError
+			if errors.As(err, &turnLimit) {
+				w.Header().Set("X-Fluxgate-Action", "compress_context")
+				details := map[string]any{
+					"request_id":             record.RequestID,
+					"action":                 "compress_context_and_retry",
+					"conversation_turns":     turnLimit.Turns,
+					"max_conversation_turns": turnLimit.Limit,
+					"compression":            clientCompressionInstruction(r.URL.Path),
+				}
+				if turnLimit.Upstream != "" {
+					details["upstream"] = turnLimit.Upstream
+				}
+				refuse(http.StatusBadRequest, "conversation_turn_limit_exceeded", fmt.Sprintf("conversation contains %d turns, exceeding the upstream limit of %d; compact the client context and retry", turnLimit.Turns, turnLimit.Limit), details)
+				return
+			}
+			var unknownHistory *proxy.ConversationHistoryUnavailableError
+			if errors.As(err, &unknownHistory) {
+				w.Header().Set("X-Fluxgate-Action", "compress_context")
+				details := map[string]any{
+					"request_id":  record.RequestID,
+					"action":      "compress_context_and_retry",
+					"reason":      "responses_history_unavailable",
+					"compression": clientCompressionInstruction(r.URL.Path),
+				}
+				if unknownHistory.Upstream != "" {
+					details["upstream"] = unknownHistory.Upstream
+				}
+				refuse(http.StatusBadRequest, "conversation_history_unavailable", unknownHistory.Error(), details)
+				return
+			}
 			// A model with no usable route or channel is an availability problem,
 			// not a bad gateway: no upstream request was attempted.
 			failure := classifyDispatchError(err, result.Trace, record.RequestID, r.Context().Err() != nil)
@@ -1189,10 +1221,14 @@ func writeError(w http.ResponseWriter, status int, code, message string) {
 // cause — the upstream's own message, the request an operator can look up —
 // reaches the client instead of only the console.
 func writeErrorDetails(w http.ResponseWriter, status int, code, message string, details map[string]any) {
+	errorType := "gateway_error"
+	if code == "conversation_turn_limit_exceeded" || code == "conversation_history_unavailable" {
+		errorType = "invalid_request_error"
+	}
 	body := map[string]any{
 		"code":    code,
 		"message": message,
-		"type":    "gateway_error",
+		"type":    errorType,
 	}
 	for name, value := range details {
 		if _, taken := body[name]; taken {
@@ -1201,6 +1237,22 @@ func writeErrorDetails(w http.ResponseWriter, status int, code, message string, 
 		body[name] = value
 	}
 	writeJSON(w, status, map[string]any{"error": body})
+}
+
+func clientCompressionInstruction(path string) map[string]any {
+	instruction := map[string]any{
+		"mode":  "client_orchestrated",
+		"retry": "send the compacted context as a new request",
+	}
+	if protocol.APIForPath(path) == protocol.APIResponses {
+		instruction["method"] = http.MethodPost
+		instruction["endpoint"] = protocol.PathResponsesCompact
+		instruction["compact_request_context"] = "send the full input history, including the pending input"
+		instruction["include_pending_input"] = true
+		instruction["retry_without_previous_response_id"] = true
+		instruction["fallback"] = "compact locally and send the compacted input to /v1/responses"
+	}
+	return instruction
 }
 
 func writeJSON(w http.ResponseWriter, status int, value any) {

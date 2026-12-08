@@ -804,6 +804,79 @@ func TestUpstreamChannelConcurrencyIsStoredAndLoadedOntoEachLine(t *testing.T) {
 	}
 }
 
+func TestUpstreamConversationTurnLimitIsStoredPerUpstream(t *testing.T) {
+	store := prepareUpstreamStore(t)
+	limited := createUpstream(t, store, map[string]any{
+		"name": "Limited", "url": "https://api.limited.example",
+		"keys": []any{"key-a", "key-b"}, "models": []any{"gpt-4.1"},
+		"max_conversation_turns": int64(80),
+	})
+	plain := createUpstream(t, store, map[string]any{
+		"name": "Unlimited", "url": "https://api.unlimited.example",
+		"keys": []any{"key-c"}, "models": []any{"gpt-4.1"},
+	})
+	limitedID := limited["id"].(int64)
+	plainID := plain["id"].(int64)
+	if limited["max_conversation_turns"] != int64(80) || plain["max_conversation_turns"] != int64(0) {
+		t.Fatalf("listed turn limits = %#v / %#v, want 80 / 0", limited["max_conversation_turns"], plain["max_conversation_turns"])
+	}
+
+	loaded, err := store.LoadConfiguration(context.Background())
+	if err != nil {
+		t.Fatalf("LoadConfiguration() error = %v", err)
+	}
+	seenLimited, seenPlain := 0, 0
+	for _, channel := range loaded.Channels {
+		switch channel.SiteID {
+		case limitedID:
+			seenLimited++
+			if channel.MaxConversationTurns != 80 {
+				t.Fatalf("limited channel %s max turns = %d, want 80", channel.ID, channel.MaxConversationTurns)
+			}
+		case plainID:
+			seenPlain++
+			if channel.MaxConversationTurns != 0 {
+				t.Fatalf("plain channel %s max turns = %d, want disabled", channel.ID, channel.MaxConversationTurns)
+			}
+		}
+	}
+	if seenLimited != 2 || seenPlain != 1 {
+		t.Fatalf("loaded lines = %d limited, %d plain, want 2 / 1", seenLimited, seenPlain)
+	}
+
+	updated, err := store.UpdateResource(context.Background(), "upstreams", limitedID, map[string]any{"max_conversation_turns": int64(120)})
+	if err != nil {
+		t.Fatalf("UpdateResource(max_conversation_turns) error = %v", err)
+	}
+	if updated["max_conversation_turns"] != int64(120) {
+		t.Fatalf("updated max_conversation_turns = %#v, want 120", updated["max_conversation_turns"])
+	}
+	for _, rejected := range []int64{-1, maxUpstreamConversationTurns + 1} {
+		_, err := store.UpdateResource(context.Background(), "upstreams", limitedID, map[string]any{"max_conversation_turns": rejected})
+		var validation ValidationError
+		if !errors.As(err, &validation) || validation.Field != "max_conversation_turns" {
+			t.Fatalf("UpdateResource(max_conversation_turns: %d) error = %v, want field validation error", rejected, err)
+		}
+	}
+	cleared, err := store.UpdateResource(context.Background(), "upstreams", limitedID, map[string]any{"max_conversation_turns": nil})
+	if err != nil {
+		t.Fatalf("UpdateResource(max_conversation_turns: nil) error = %v", err)
+	}
+	if cleared["max_conversation_turns"] != int64(0) {
+		t.Fatalf("cleared max_conversation_turns = %#v, want 0", cleared["max_conversation_turns"])
+	}
+	if _, err := store.DeleteResource(context.Background(), "upstreams", limitedID); err != nil {
+		t.Fatalf("DeleteResource(upstreams) error = %v", err)
+	}
+	limits, err := upstreamMaxConversationTurns(context.Background(), store.db)
+	if err != nil {
+		t.Fatalf("upstreamMaxConversationTurns() error = %v", err)
+	}
+	if _, present := limits[limitedID]; present {
+		t.Fatalf("turn limits = %v, want deleted upstream forgotten", limits)
+	}
+}
+
 // A model is exposed under its canonical name while the upstream keeps the
 // spelling it listed, so two upstreams that call one model different things meet
 // on one route.

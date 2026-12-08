@@ -892,6 +892,10 @@ func (s *SQLiteStore) loadRoutes(ctx context.Context, configuration *Configurati
 	if err != nil {
 		return err
 	}
+	maxConversationTurns, err := upstreamMaxConversationTurnsFrom(configuration.Settings)
+	if err != nil {
+		return err
+	}
 
 	// The internal-provider pins are attached per upstream, so they are read once
 	// and handed to the lines of whichever upstream they belong to.
@@ -900,7 +904,7 @@ func (s *SQLiteStore) loadRoutes(ctx context.Context, configuration *Configurati
 		return err
 	}
 
-	channels, err := s.loadChannelRows(ctx, routes, routeIndex, priorities, cdModes, keyConcurrencies, channelConcurrencies, pins)
+	channels, err := s.loadChannelRows(ctx, routes, routeIndex, priorities, cdModes, keyConcurrencies, channelConcurrencies, maxConversationTurns, pins)
 	if err != nil {
 		return err
 	}
@@ -951,7 +955,7 @@ func (s *SQLiteStore) loadRouteRows(ctx context.Context, groupSources map[int64]
 	return routes, rows.Err()
 }
 
-func (s *SQLiteStore) loadChannelRows(ctx context.Context, routes []domain.Route, routeIndex map[int64]int, sitePriorities map[int64]int, siteCDModes map[int64]string, siteKeyConcurrencies, siteChannelConcurrencies map[int64]int, modelPins map[int64][]domain.ModelPin) ([]domain.Channel, error) {
+func (s *SQLiteStore) loadChannelRows(ctx context.Context, routes []domain.Route, routeIndex map[int64]int, sitePriorities map[int64]int, siteCDModes map[int64]string, siteKeyConcurrencies, siteChannelConcurrencies, siteMaxConversationTurns map[int64]int, modelPins map[int64][]domain.ModelPin) ([]domain.Channel, error) {
 	rows, err := s.db.QueryContext(ctx, channelQuery)
 	if err != nil {
 		return nil, fmt.Errorf("load route channels: %w", err)
@@ -1010,26 +1014,27 @@ func (s *SQLiteStore) loadChannelRows(ctx context.Context, routes []domain.Route
 		}
 
 		channel := domain.Channel{
-			ID:                 strconv.FormatInt(channelID, 10),
-			Name:               siteName,
-			BaseURL:            baseURL,
-			APIKey:             credential,
-			Priority:           priority,
-			Weight:             weight,
-			RoutingStrategy:    route.RoutingStrategy,
-			SiteProxyURL:       siteProxy.String,
-			SiteUseSystemProxy: siteSystemProxy != 0,
-			SiteID:             siteID,
-			AccountID:          accountID,
-			SiteGlobalWeight:   siteGlobalWeight,
-			SitePriority:       sitePriorities[siteID],
-			SourceModel:        resolveSourceModel(sourceModel.String, route.ModelPattern),
-			ClientProfile:      strings.TrimSpace(siteClientProfile),
-			UpstreamAPI:        strings.TrimSpace(siteUpstreamAPI),
-			SitePoolID:         sitePoolID,
-			Pins:               modelPins[siteID],
-			KeyConcurrency:     siteKeyConcurrencies[siteID],
-			ChannelConcurrency: siteChannelConcurrencies[siteID],
+			ID:                   strconv.FormatInt(channelID, 10),
+			Name:                 siteName,
+			BaseURL:              baseURL,
+			APIKey:               credential,
+			Priority:             priority,
+			Weight:               weight,
+			RoutingStrategy:      route.RoutingStrategy,
+			SiteProxyURL:         siteProxy.String,
+			SiteUseSystemProxy:   siteSystemProxy != 0,
+			SiteID:               siteID,
+			AccountID:            accountID,
+			SiteGlobalWeight:     siteGlobalWeight,
+			SitePriority:         sitePriorities[siteID],
+			SourceModel:          resolveSourceModel(sourceModel.String, route.ModelPattern),
+			ClientProfile:        strings.TrimSpace(siteClientProfile),
+			UpstreamAPI:          strings.TrimSpace(siteUpstreamAPI),
+			SitePoolID:           sitePoolID,
+			Pins:                 modelPins[siteID],
+			KeyConcurrency:       siteKeyConcurrencies[siteID],
+			ChannelConcurrency:   siteChannelConcurrencies[siteID],
+			MaxConversationTurns: siteMaxConversationTurns[siteID],
 		}
 		// The upstream's own cooldown mode decides how a failing key is held out
 		// of rotation: per key, or per key and model. An upstream the console has

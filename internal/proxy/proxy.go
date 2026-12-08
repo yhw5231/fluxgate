@@ -42,6 +42,28 @@ const DefaultStreamIdleTimeout = 2 * time.Minute
 // idle bound.
 var ErrStreamSilent = errors.New("upstream stream went silent")
 
+// ConversationTurnLimitError reports an upstream-specific request limit before
+// any bytes are sent to the selected upstream.
+type ConversationTurnLimitError struct {
+	Turns    int
+	Limit    int
+	Upstream string
+}
+
+func (e *ConversationTurnLimitError) Error() string {
+	return fmt.Sprintf("conversation contains %d turns, exceeding the upstream limit of %d", e.Turns, e.Limit)
+}
+
+// ConversationHistoryUnavailableError reports a Responses chain the gateway
+// cannot count safely, such as an ID created before this process started.
+type ConversationHistoryUnavailableError struct {
+	Upstream string
+}
+
+func (e *ConversationHistoryUnavailableError) Error() string {
+	return "the Responses conversation history is not known to the gateway; compact the client context and retry without previous_response_id"
+}
+
 // Result contains the final upstream response and the successful attempt.
 type Result struct {
 	Response *http.Response
@@ -104,7 +126,14 @@ type Engine struct {
 	// failover change takes effect for the next request instead of at the next
 	// restart. It is read once per request, which is what keeps one request
 	// governed by one policy.
-	installed atomic.Pointer[DispatchPolicy]
+	installed         atomic.Pointer[DispatchPolicy]
+	responseTurnOnce  sync.Once
+	responseTurnState *responseTurnStore
+}
+
+func (e *Engine) responseTurns() *responseTurnStore {
+	e.responseTurnOnce.Do(func() { e.responseTurnState = newResponseTurnStore() })
+	return e.responseTurnState
 }
 
 // SetPolicy replaces the retry and failover policy. It is safe to call while
@@ -152,6 +181,13 @@ func (e *Engine) Forward(ctx context.Context, input domain.Request) (Result, err
 	if now == nil {
 		now = time.Now
 	}
+	responsePinnedByID := false
+	if previousID := protocol.ResponsesPreviousID(input.Path, input.Body); previousID != "" && strings.TrimSpace(input.OnlyChannel) == "" {
+		if channelID, known := e.responseTurns().getOrigin(previousID, now()); known {
+			input.OnlyChannel = channelID
+			responsePinnedByID = true
+		}
+	}
 	streamIdle := e.StreamIdleTimeout
 	if streamIdle <= 0 {
 		streamIdle = DefaultStreamIdleTimeout
@@ -186,6 +222,9 @@ func (e *Engine) Forward(ctx context.Context, input domain.Request) (Result, err
 			if conversionFailure != nil {
 				return Result{Trace: trace}, conversionFailure
 			}
+			if responsePinnedByID && ctx.Err() == nil {
+				return Result{Trace: trace}, &ConversationHistoryUnavailableError{}
+			}
 			return Result{Trace: trace}, err
 		}
 		if pinned.Channel.ID == "" {
@@ -193,6 +232,37 @@ func (e *Engine) Forward(ctx context.Context, input domain.Request) (Result, err
 		}
 
 		channel := selection.Channel
+		var trackedResponseTurns int
+		trackResponse := false
+		if channel.MaxConversationTurns > 0 && !protocol.IsResponsesCompactPath(input.Path) {
+			turns, applicable, countErr := protocol.ConversationTurnCount(input.Path, input.Body)
+			if countErr == nil {
+				previousID := protocol.ResponsesPreviousID(input.Path, input.Body)
+				if previousID != "" {
+					upstreamAPI := protocol.NormalizeAPI(channel.UpstreamAPI)
+					if upstreamAPI != "" && upstreamAPI != protocol.APIResponses {
+						release()
+						return Result{Trace: trace}, &ConversationHistoryUnavailableError{Upstream: channel.Name}
+					}
+					previousTurns, known := e.responseTurns().get(channel.CredentialKey(), previousID, now())
+					if !known {
+						release()
+						return Result{Trace: trace}, &ConversationHistoryUnavailableError{Upstream: channel.Name}
+					}
+					turns += previousTurns
+					applicable = true
+				}
+				if applicable && turns > channel.MaxConversationTurns {
+					release()
+					return Result{Trace: trace}, &ConversationTurnLimitError{Turns: turns, Limit: channel.MaxConversationTurns, Upstream: channel.Name}
+				}
+				if protocol.APIForPath(input.Path) == protocol.APIResponses {
+					upstreamAPI := protocol.NormalizeAPI(channel.UpstreamAPI)
+					trackResponse = upstreamAPI == "" || upstreamAPI == protocol.APIResponses
+					trackedResponseTurns = turns
+				}
+			}
+		}
 		channelAttempt := attemptsByChannel[channel.ID] + 1
 		attemptsByChannel[channel.ID] = channelAttempt
 		attempt := domain.Attempt{
@@ -243,6 +313,16 @@ func (e *Engine) Forward(ctx context.Context, input domain.Request) (Result, err
 		// upstream's own body rules so those rules address the body the upstream
 		// is actually about to receive.
 		conversion := protocol.Resolve(input.Path, channel.UpstreamAPI)
+		if protocol.IsResponsesCompactPath(input.Path) && conversion.Active() && conversion.To != protocol.APIResponses {
+			conversionFailure = fmt.Errorf("%w: the Responses compact endpoint requires a Responses upstream", protocol.ErrRequestConversion)
+			excluded[channel.ID] = struct{}{}
+			if !policy.Failover.Enabled || attemptNumber >= retry.MaxAttempts {
+				return abandon(conversionFailure)
+			}
+			release()
+			note(conversionFailure)
+			continue
+		}
 		body := transform.NewBody(input.ContentType, input.Body)
 		if conversion.Active() {
 			converted, convertErr := protocol.ConvertRequest(conversion, body.Raw)
@@ -342,6 +422,9 @@ func (e *Engine) Forward(ctx context.Context, input domain.Request) (Result, err
 			// The caller asked in its own protocol, so a line that speaks the
 			// other one has its answer translated before the caller sees it.
 			response = protocol.ConvertResponse(conversion, response)
+			if trackResponse {
+				response.Body = captureResponseTurns(response.Body, response.Header.Get("Content-Type"), channel.CredentialKey(), channel.ID, trackedResponseTurns, e.responseTurns())
+			}
 			traced.StatusCode = response.StatusCode
 			trace.Attempts = append(trace.Attempts, traced)
 			if e.Observer != nil {

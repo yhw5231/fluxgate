@@ -797,7 +797,8 @@ position), `key_mode` (`available_first` or `round_robin`), `key_cd_mode`
 (`key_cooldown` or `key_model_cooldown`, how a failing key leaves rotation),
 `key_concurrency` (how many requests one key may carry at once, `0` meaning unlimited),
 `channel_concurrency` (how many requests one model-and-key line may carry at once, `0`
-meaning unlimited),
+meaning unlimited), `max_conversation_turns` (the preflight cap on user turns for that
+upstream, `0` meaning disabled),
 `models` (the exposed model
 names the upstream serves), `model_mapping` (a JSON object of exposed name to the
 name that upstream knows), and `priority` (the whole number selection compares first).
@@ -814,13 +815,40 @@ one model a platform serves from two channel groups is one route with a line per
 it is not a `sites` column; an upstream the object does not mention has priority `0`.
 `key_cd_mode`, `key_concurrency`, and `channel_concurrency` are stored under
 `gateway.upstream_cd_modes`, `gateway.upstream_key_concurrency`, and
-`gateway.upstream_channel_concurrency`. The per-key limit is shared by all model
+`gateway.upstream_channel_concurrency`; `max_conversation_turns` is stored per upstream
+under `gateway.upstream_max_conversation_turns`. The per-key limit is shared by all model
 lines presenting that upstream credential; the per-channel limit is counted
 independently for each model-and-key line. Both limits can be active at once, in
 which case a request must fit under both. A value of `0`, or an empty value, removes
 the corresponding entry and leaves that scope unlimited. When a line reaches either
 limit, the selector prefers another eligible line with capacity; if every eligible
 line is full, the request waits for a slot.
+The conversation-turn cap is checked after selecting a line and before contacting its
+upstream. If exceeded, the gateway returns a 400 response with the observed count,
+configured limit, and a compression instruction telling the client to compact its context
+and retry. The gateway does not rewrite the conversation itself. Clients must explicitly
+handle the action or X-Fluxgate-Action hint; an arbitrary OpenAI-compatible client is not
+guaranteed to compact automatically.
+
+For native Responses requests, the gateway records the user-turn count behind each
+successful response ID, including IDs found in streamed response.created events. A
+request using previous_response_id inherits that count, is pinned to the channel that
+created the ID, and adds any user input in the new request. If the ID is unknown to
+this gateway process, it fails before forwarding with conversation_history_unavailable
+and tells the client to compact the complete history, then retry with a fresh input
+and no previous_response_id. This also covers IDs created before a restart or outside
+this gateway. The count index is in memory and
+expires after 24 hours, so clients should be prepared to compact when a chain is unknown.
+
+The gateway also proxies POST /v1/responses/compact to a Responses-speaking upstream
+without applying the turn cap to that compaction request. The client must send the full
+input history, including the pending input, to the compact endpoint. It then starts a new
+/v1/responses request from the returned compacted input without previous_response_id.
+If the client does not retain the history, or the upstream does not implement the compact
+endpoint, the client must compact locally and send the compacted input itself. The
+gateway retains only response IDs and turn counts, not conversation content. Neither
+the error hint nor endpoint makes an unmodified client compact automatically; the client
+must implement that retry behavior.
 The tables themselves remain addressable one by one for a detail the form
 does not show, such as a forced endpoint or a per-key proxy.
 

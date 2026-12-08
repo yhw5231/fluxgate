@@ -83,10 +83,15 @@ const (
 	// many requests one model-and-key line may carry at a time.
 	upstreamChannelConcurrencySetting = "gateway.upstream_channel_concurrency"
 
+	// upstreamMaxConversationTurnsSetting stores each upstream's optional cap on
+	// user turns in one request.
+	upstreamMaxConversationTurnsSetting = "gateway.upstream_max_conversation_turns"
+
 	// maxUpstreamConcurrency bounds either concurrency scope a write may store. A
 	// number no real workload reaches is a typo rather than a policy; the bound
 	// keeps one from becoming a limit that never applies.
-	maxUpstreamConcurrency = 10000
+	maxUpstreamConcurrency       = 10000
+	maxUpstreamConversationTurns = 100000
 
 	// upstreamChannelWeight is the weight a generated channel carries, which is
 	// the share of the upstream's requests that key takes when the upstream
@@ -182,6 +187,9 @@ var upstreamResource = Resource{
 		{Name: "key_concurrency", Kind: KindInt, Synthetic: true, Validate: validateConcurrency},
 		// How many requests at a time each generated model-and-key line may carry.
 		{Name: "channel_concurrency", Kind: KindInt, Synthetic: true, Validate: validateConcurrency},
+		// A turn limit belongs to the upstream because different providers and client
+		// protocols may need different request-history caps. Zero disables it.
+		{Name: "max_conversation_turns", Kind: KindInt, Synthetic: true, Validate: validateMaxConversationTurns},
 		{Name: "models", Kind: KindJSONArray, Synthetic: true, MaxLength: 65536, Validate: validateStringList},
 		{Name: "model_mapping", Kind: KindJSONObject, Synthetic: true, MaxLength: 32768, Validate: validateModelMapping},
 	},
@@ -284,6 +292,11 @@ func applyUpstream(ctx context.Context, tx *sql.Tx, siteID int64, values map[str
 	}
 	if raw, present := values["channel_concurrency"]; present {
 		if err := applyUpstreamChannelConcurrency(ctx, tx, siteID, raw); err != nil {
+			return err
+		}
+	}
+	if raw, present := values["max_conversation_turns"]; present {
+		if err := applyUpstreamMaxConversationTurns(ctx, tx, siteID, raw); err != nil {
 			return err
 		}
 	}
@@ -1250,6 +1263,105 @@ func forgetUpstreamChannelConcurrency(ctx context.Context, tx *sql.Tx, siteID in
 	return saveUpstreamChannelConcurrencies(ctx, tx, limits)
 }
 
+/* ===== Per-upstream conversation turn limit ===== */
+
+func upstreamMaxConversationTurns(ctx context.Context, db queryer) (map[int64]int, error) {
+	var value string
+	err := db.QueryRowContext(ctx, `SELECT COALESCE(value, '') FROM settings WHERE key = ?`, upstreamMaxConversationTurnsSetting).Scan(&value)
+	if errors.Is(err, sql.ErrNoRows) {
+		return map[int64]int{}, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read upstream conversation turn limits: %w", err)
+	}
+	return parseUpstreamMaxConversationTurns(value)
+}
+
+func upstreamMaxConversationTurnsFrom(settings map[string]string) (map[int64]int, error) {
+	return parseUpstreamMaxConversationTurns(settings[upstreamMaxConversationTurnsSetting])
+}
+
+func parseUpstreamMaxConversationTurns(value string) (map[int64]int, error) {
+	limits := map[int64]int{}
+	trimmed := strings.TrimSpace(value)
+	if trimmed == "" || trimmed == "null" {
+		return limits, nil
+	}
+	var decoded map[string]any
+	if err := json.Unmarshal([]byte(trimmed), &decoded); err != nil {
+		return nil, fmt.Errorf("parse upstream conversation turn limits: %w", err)
+	}
+	for key, entry := range decoded {
+		siteID, err := strconv.ParseInt(strings.TrimSpace(key), 10, 64)
+		if err != nil || siteID <= 0 {
+			continue
+		}
+		number, ok := entry.(float64)
+		if !ok || number != float64(int64(number)) {
+			continue
+		}
+		if limit := int(number); limit > 0 && limit <= maxUpstreamConversationTurns {
+			limits[siteID] = limit
+		}
+	}
+	return limits, nil
+}
+
+func saveUpstreamMaxConversationTurns(ctx context.Context, tx *sql.Tx, limits map[int64]int) error {
+	if len(limits) == 0 {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM settings WHERE key = ?`, upstreamMaxConversationTurnsSetting); err != nil {
+			return fmt.Errorf("clear upstream conversation turn limits: %w", err)
+		}
+		return nil
+	}
+	encoded, err := json.Marshal(limits)
+	if err != nil {
+		return fmt.Errorf("encode upstream conversation turn limits: %w", err)
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO settings (key, value) VALUES (?, ?)
+		ON CONFLICT(key) DO UPDATE SET value = excluded.value`, upstreamMaxConversationTurnsSetting, string(encoded))
+	if err != nil {
+		return fmt.Errorf("store upstream conversation turn limits: %w", err)
+	}
+	return nil
+}
+
+func applyUpstreamMaxConversationTurns(ctx context.Context, tx *sql.Tx, siteID int64, raw any) error {
+	limit := int64(0)
+	if raw != nil {
+		number, err := toInt64(raw)
+		if err != nil {
+			return invalidField("max_conversation_turns", "a whole number is required")
+		}
+		if err := validateMaxConversationTurns(number); err != nil {
+			return invalidField("max_conversation_turns", "%s", err.Error())
+		}
+		limit = number
+	}
+	limits, err := upstreamMaxConversationTurns(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if limit == 0 {
+		delete(limits, siteID)
+	} else {
+		limits[siteID] = int(limit)
+	}
+	return saveUpstreamMaxConversationTurns(ctx, tx, limits)
+}
+
+func forgetUpstreamMaxConversationTurns(ctx context.Context, tx *sql.Tx, siteID int64) error {
+	limits, err := upstreamMaxConversationTurns(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if _, present := limits[siteID]; !present {
+		return nil
+	}
+	delete(limits, siteID)
+	return saveUpstreamMaxConversationTurns(ctx, tx, limits)
+}
+
 /* ===== Read path ===== */
 
 // UpstreamKey returns the first key of a stored upstream.
@@ -1303,6 +1415,10 @@ func decorateUpstreams(ctx context.Context, db queryer, rows []map[string]any) e
 	if err != nil {
 		return err
 	}
+	maxConversationTurns, err := upstreamMaxConversationTurns(ctx, db)
+	if err != nil {
+		return err
+	}
 	for _, row := range rows {
 		siteID, ok := row["id"].(int64)
 		if !ok {
@@ -1311,6 +1427,7 @@ func decorateUpstreams(ctx context.Context, db queryer, rows []map[string]any) e
 		row["priority"] = int64(priorities[siteID])
 		row["key_concurrency"] = int64(keyConcurrencies[siteID])
 		row["channel_concurrency"] = int64(channelConcurrencies[siteID])
+		row["max_conversation_turns"] = int64(maxConversationTurns[siteID])
 		accountID, err := upstreamAccountID(ctx, db, siteID)
 		if err != nil {
 			return err
@@ -1492,6 +1609,9 @@ func cascadeDeleteUpstream(ctx context.Context, tx *sql.Tx, siteID int64) (map[s
 		return nil, err
 	}
 	if err := forgetUpstreamChannelConcurrency(ctx, tx, siteID); err != nil {
+		return nil, err
+	}
+	if err := forgetUpstreamMaxConversationTurns(ctx, tx, siteID); err != nil {
 		return nil, err
 	}
 	// A circuit filed under one of this upstream's credentials is about an account

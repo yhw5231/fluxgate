@@ -38,9 +38,10 @@ const (
 
 // The paths the conversational protocols live under on the gateway and upstream.
 const (
-	PathChatCompletions = "/v1/chat/completions"
-	PathResponses       = "/v1/responses"
-	PathMessages        = "/v1/messages"
+	PathChatCompletions  = "/v1/chat/completions"
+	PathResponses        = "/v1/responses"
+	PathResponsesCompact = "/v1/responses/compact"
+	PathMessages         = "/v1/messages"
 )
 
 // ErrRequestConversion marks a request the gateway could not express in the
@@ -79,7 +80,7 @@ func APIForPath(path string) string {
 	switch strings.TrimSuffix(strings.TrimSpace(path), "/") {
 	case PathChatCompletions, "/chat/completions":
 		return APIChatCompletions
-	case PathResponses, "/responses":
+	case PathResponses, "/responses", PathResponsesCompact, "/responses/compact":
 		return APIResponses
 	case PathMessages, "/messages":
 		return APIClaude
@@ -131,7 +132,31 @@ func (c Conversion) UpstreamPath(fallback string) string {
 	if !c.Active() {
 		return fallback
 	}
+	if c.To == APIResponses && (strings.TrimSuffix(fallback, "/") == PathResponsesCompact || strings.TrimSuffix(fallback, "/") == "/responses/compact") {
+		return PathResponsesCompact
+	}
 	return PathForAPI(c.To)
+}
+
+// IsResponsesCompactPath reports the stateless Responses compaction endpoint.
+// It accepts a complete context and does not create another user conversation turn.
+func IsResponsesCompactPath(path string) bool {
+	path = strings.TrimSuffix(strings.TrimSpace(path), "/")
+	return path == PathResponsesCompact || path == "/responses/compact"
+}
+
+// ResponsesPreviousID returns the server-side response ID a Responses request
+// continues, if any. The compact endpoint can also name a response ID so it can
+// be kept on the upstream that owns the stored state.
+func ResponsesPreviousID(path string, raw []byte) string {
+	if APIForPath(path) != APIResponses {
+		return ""
+	}
+	var document map[string]any
+	if json.Unmarshal(raw, &document) != nil || document == nil {
+		return ""
+	}
+	return strings.TrimSpace(stringField(document, "previous_response_id"))
 }
 
 // ConvertRequest rewrites a request body from the caller's protocol into the

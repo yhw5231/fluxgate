@@ -53,6 +53,7 @@ type proxyEndpoint struct {
 var proxyEndpoints = []proxyEndpoint{
 	{method: http.MethodPost, path: "/v1/chat/completions"},
 	{method: http.MethodPost, path: "/v1/responses"},
+	{method: http.MethodPost, path: "/v1/responses/compact"},
 	{method: http.MethodPost, path: "/v1/messages"},
 	{method: http.MethodPost, path: "/v1/embeddings"},
 	{method: http.MethodPost, path: "/v1/images/generations", media: true},

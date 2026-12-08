@@ -57,6 +57,9 @@ type Channel struct {
 	// at the same time. Unlike KeyConcurrency, which is shared by all lines that
 	// present one credential, this allowance belongs to this individual line.
 	ChannelConcurrency int
+	// MaxConversationTurns is the upstream-specific preflight limit on user
+	// turns in one request. Zero leaves requests to that upstream unrestricted.
+	MaxConversationTurns int
 
 	// Routing identity. SiteID, AccountID and TokenID identify the upstream
 	// credential so downstream key exclusions can be applied.

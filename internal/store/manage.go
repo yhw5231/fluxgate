@@ -1312,6 +1312,22 @@ func validateConcurrency(value any) error {
 	return nil
 }
 
+// validateMaxConversationTurns bounds an upstream's optional request-history
+// limit. Zero disables the check.
+func validateMaxConversationTurns(value any) error {
+	number, ok := value.(int64)
+	if !ok {
+		return errors.New("a whole number is required")
+	}
+	if number < 0 {
+		return errors.New("must be zero or more")
+	}
+	if number > maxUpstreamConversationTurns {
+		return fmt.Errorf("must be %d or less", maxUpstreamConversationTurns)
+	}
+	return nil
+}
+
 // validateToken bounds a short identifier such as a platform or a status value.
 // It deliberately accepts any token rather than a fixed list, because the
 // gateway only ever compares these against one known value: rejecting an

@@ -536,6 +536,10 @@
         label: '线路并发', type: 'number', step: '1', placeholder: '0',
         help: '每条模型 + 密钥线路同时最多处理几个请求。1 表示同一条线路一次只处理一个请求；同一密钥的其他模型线路不受这个值影响。留空或 0 表示不限制。可以和密钥并发同时设置，请求必须同时满足两个上限。'
       },
+      max_conversation_turns: {
+        label: '对话轮数上限', type: 'number', step: '1', placeholder: '0',
+        help: '只对这个上游生效。超限时网关在转发前返回客户端压缩并重试的指令；Responses 链会按网关记录的 response ID 累计，未知 ID 会要求压缩完整历史并移除 previous_response_id。POST /v1/responses/compact 不受此轮数限制；留空或 0 表示不限制。'
+      },
       models: { label: '模型', help: '勾选这个上游提供的模型，保存后网关自动建立路由。' },
       model_mapping: { label: '模型映射', help: '把客户端请求的模型名换成上游认识的模型名。' }
     },
@@ -882,6 +886,11 @@
     return limit > 0 ? limit : 0;
   }
 
+  function upstreamMaxConversationTurns(row) {
+    var limit = number(row.max_conversation_turns);
+    return limit > 0 ? limit : 0;
+  }
+
   function upstreamKeysCell(row) {
     var wrapper = element('span', 'tag-list');
     var keys = upstreamKeyList(row);
@@ -894,6 +903,9 @@
     }
     if (upstreamChannelConcurrency(row) > 0) {
       wrapper.appendChild(tag('线路并发 ' + upstreamChannelConcurrency(row)));
+    }
+    if (upstreamMaxConversationTurns(row) > 0) {
+      wrapper.appendChild(tag('轮数上限 ' + upstreamMaxConversationTurns(row)));
     }
     return wrapper;
   }
