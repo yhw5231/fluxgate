@@ -1396,6 +1396,59 @@ func (s *SQLiteStore) UpstreamKey(ctx context.Context, id int64) (string, error)
 	return keys[0].Value, nil
 }
 
+// UpstreamDraft returns the values needed to create a copy of one upstream: its
+// own columns, the fields it assembles from its account and routes (the models,
+// the model mapping, the priority, the key and cooldown modes, the concurrency
+// limits), and its keys — unmasked.
+//
+// It exists for the console's duplicate action. A copy is only useful when it
+// carries the keys, and the keys are the one part of an upstream the console is
+// never shown: a listing returns them masked, and submitting a mask back only
+// keeps the stored value. So the copy is assembled here, where the real values
+// are, and handed to the same create path a console form uses.
+//
+// What is copied is what the console manages. A column the console neither shows
+// nor edits — the legacy forced endpoint — is left at its default, because a copy
+// is written through the same field list an edit goes through.
+func (s *SQLiteStore) UpstreamDraft(ctx context.Context, id int64) (map[string]any, error) {
+	if id <= 0 {
+		return nil, fmt.Errorf("%w: upstreams %d", ErrResourceNotFound, id)
+	}
+	stored, err := scanResourceRow(upstreamResource, s.db.QueryRowContext(ctx,
+		`SELECT `+columnList(upstreamResource)+` FROM `+upstreamResource.Table+` WHERE id = ?`, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, fmt.Errorf("%w: upstreams %d", ErrResourceNotFound, id)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read upstream: %w", err)
+	}
+
+	rows := []map[string]any{stored}
+	if err := decorateUpstreams(ctx, s.db, rows); err != nil {
+		return nil, err
+	}
+	draft := rows[0]
+
+	accountID, err := upstreamAccountID(ctx, s.db, id)
+	if err != nil {
+		return nil, err
+	}
+	keys := make([]any, 0)
+	if accountID != 0 {
+		storedKeys, err := upstreamKeys(ctx, s.db, accountID)
+		if err != nil {
+			return nil, err
+		}
+		for _, key := range storedKeys {
+			keys = append(keys, key.Value)
+		}
+	}
+	draft["keys"] = keys
+	// The copy is a new row, so the original's id is not one of its fields.
+	delete(draft, "id")
+	return draft, nil
+}
+
 // decorateUpstreams fills the fields an upstream assembles from its account,
 // its keys and the routes it serves.
 func decorateUpstreams(ctx context.Context, db queryer, rows []map[string]any) error {

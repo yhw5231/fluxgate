@@ -278,6 +278,9 @@
     els.confirmOverlay = $('confirm-overlay');
     els.confirmTitle = $('confirm-title');
     els.confirmText = $('confirm-text');
+    els.confirmField = $('confirm-field');
+    els.confirmFieldLabel = $('confirm-field-label');
+    els.confirmInput = $('confirm-input');
     els.confirmFeedback = $('confirm-feedback');
     els.confirmSubmit = $('confirm-submit');
     els.confirmCancel = $('confirm-cancel');
@@ -732,17 +735,15 @@
         return number(left.id) - number(right.id);
       },
       columns: [
-        { label: '名称', cell: function (row) { return element('span', 'cell-strong', text(row.name)); } },
-        { label: 'API 地址', cell: function (row) { return element('span', 'mono', text(row.url)); } },
-        // 接口类型不占一整列也不合适：一眼看出这个上游会不会被转换，能省掉打开
-        // 编辑框确认的一步。
         {
-          label: '接口', title: '这个上游实际调用的对话接口；「跟随」表示按调用方的协议原样转发。',
-          cell: function (row) {
-            return row.upstream_api
-              ? tag(upstreamAPILabel(row.upstream_api))
-              : element('span', 'cell-muted', '跟随');
-          }
+          label: '名称',
+          title: '上游名称；下面一行是它实际调用的对话接口，「跟随」表示按调用方的协议原样转发。',
+          cell: function (row) { return upstreamNameCell(row); }
+        },
+        {
+          label: 'API 地址',
+          title: '上游服务的根地址。地址较长时在格子里折行显示，完整地址在「编辑」里也能看到。',
+          cell: function (row) { return upstreamURLCell(row); }
         },
         // 优先级和权重都就地改：它们是选路时最常调的两个值，改一次就写一次，
         // 不用打开编辑框。
@@ -758,7 +759,7 @@
           cell: function (row) { return upstreamStatusToggle(row); }
         }
       ],
-      actions: ['detect', 'edit', 'delete'],
+      actions: ['detect', 'duplicate', 'edit', 'delete'],
       // 一个上游的每个密钥都是一条线路，各有自己的优先级和当前状态。展开的内容
       // 只在真的展开时才构建，折叠着的一行不必付这个代价。
       detail: function (row) {
@@ -889,6 +890,27 @@
   function upstreamMaxConversationTurns(row) {
     var limit = number(row.max_conversation_turns);
     return limit > 0 ? limit : 0;
+  }
+
+  /* 名称下面带一行接口。接口原来专占一列，但它是这个上游的一个属性，不是独立的
+   * 一类信息：收在名称下面既省下一列宽度，也不丢掉「一眼看出这个上游会不会被转换」
+   * 那个用处。 */
+  function upstreamNameCell(row) {
+    var wrapper = element('div', 'cell-stack');
+    wrapper.appendChild(element('span', 'cell-strong', text(row.name)));
+    wrapper.appendChild(element('span', 'cell-sub',
+      row.upstream_api ? upstreamAPILabel(row.upstream_api) : '跟随'));
+    return wrapper;
+  }
+
+    /* 上游地址通常很长。这里不截断：截成省略号恰好会把区分两条上游的那一截藏起来，
+   * 而这一行本来就有两行高（名称下面还有接口），折行不占额外的高度。上限与下限都要
+   * 给——可折行的文本最小宽度只有一个字符，没有下限时表格会把这一列压到最窄。 */
+  function upstreamURLCell(row) {
+    var url = text(row.url, '');
+    var span = element('span', 'mono cell-url', url);
+    span.title = url;
+    return span;
   }
 
   function upstreamKeysCell(row) {
@@ -4384,6 +4406,13 @@
       validate.addEventListener('click', function () { validatePinRow(row, validate); });
       group.appendChild(validate);
     }
+    if (metadata.actions.indexOf('duplicate') !== -1) {
+      var duplicate = element('button', 'btn btn-ghost btn-small', '复制');
+      duplicate.type = 'button';
+      duplicate.title = '把这个上游的地址、密钥和模型复制成一条新上游，复制时给它一个新名称。';
+      duplicate.addEventListener('click', function () { duplicateUpstream(row); });
+      group.appendChild(duplicate);
+    }
     if (metadata.actions.indexOf('edit') !== -1) {
       var edit = element('button', 'btn btn-ghost btn-small', '编辑');
       edit.type = 'button';
@@ -5614,6 +5643,56 @@
     return parts.length ? parts.join('') + '。' : '。';
   }
 
+  /* ===== 复制上游 =====
+   *
+   * 一个上游的密钥只存在网关手里：控制台看到的是掩码，表单提交掩码只是「保持原值」，
+   * 所以复制不能由控制台把表单再填一遍——那样建出来的新上游没有密钥。复制走网关：
+   * 它读出原上游的地址、密钥、模型和其他设置，用新名称写一条独立的上游，连线路一起
+   * 建好，于是复制完就能直接改密钥或改模型，不必重填一遍。 */
+  function duplicateUpstream(row) {
+    var name = text(row.name, '#' + row.id);
+    openConfirm({
+      title: '复制上游',
+      text: '把「' + name + '」的地址、密钥、模型、优先级和其他设置复制成一条新上游。' +
+        '密钥会一起复制，新上游建好后立刻参与选路，可以点「编辑」再改它的密钥或模型。',
+      confirmLabel: '复制',
+      danger: false,
+      field: { label: '新名称', value: nextCopyName(name), placeholder: '新上游的名称' },
+      run: function (newName) { return copyUpstream(row.id, newName); }
+    });
+  }
+
+  /* 默认名称是原名加「（副本）」；已经有了就往后编号，免得两条上游在表里同名分不开。 */
+  function nextCopyName(name) {
+    var taken = {};
+    resourceRows('upstreams').forEach(function (row) { taken[text(row.name, '')] = true; });
+    var base = name + '（副本）';
+    if (!taken[base]) { return base; }
+    for (var index = 2; index < 100; index++) {
+      var candidate = name + '（副本 ' + index + '）';
+      if (!taken[candidate]) { return candidate; }
+    }
+    return base;
+  }
+
+  function copyUpstream(id, name) {
+    return post('/management/configuration/upstreams/' + id + '/duplicate', { name: name }).then(function (result) {
+      if (result.ok) {
+        if (result.body && result.body.configuration) { applyConfiguration(result.body.configuration); }
+        renderManagement();
+        renderRouting();
+        refresh();
+        showNotice('已复制为「' + name + '」，它的地址、密钥和模型与原上游一致，可以点「编辑」再改。');
+        return null;
+      }
+      if (result.status === 401) {
+        showAuth('登录状态已失效，请重新登录后继续。');
+        return null;
+      }
+      throw new Error(errorMessage(result.body, '复制失败。'));
+    });
+  }
+
   function rotateKey(id) {
     return post('/management/configuration/keys/' + id + '/rotate').then(function (result) {
       if (result.ok) {
@@ -5919,28 +5998,57 @@
 
   /* ===== Confirm and secret dialogs ===== */
 
+  /* 确认框默认只问一句「确定吗」，但有的动作用一次确认就能做完，只是要先给一个
+   * 值：复制上游时要一个新名称。带 field 的确认框就把这个输入框显出来，值在点确定
+   * 时一起交给 run，所以复制不必再走一遍编辑框。 */
   function openConfirm(options) {
     state.confirm = options;
     els.confirmTitle.textContent = options.title;
     els.confirmText.textContent = options.text;
+    var field = options.field || null;
+    els.confirmField.hidden = !field;
+    els.confirmInput.value = field ? text(field.value, '') : '';
+    els.confirmInput.placeholder = field ? text(field.placeholder, '') : '';
+    if (field) {
+      els.confirmFieldLabel.textContent = text(field.label, '名称');
+      els.confirmInput.setAttribute('aria-label', text(field.label, '名称'));
+    }
     els.confirmSubmit.querySelector('.btn-label').textContent = options.confirmLabel;
     els.confirmSubmit.className = 'btn ' + (options.danger ? 'btn-danger' : 'btn-primary');
     hideFeedback(els.confirmFeedback);
     els.confirmSubmit.disabled = false;
     els.confirmOverlay.hidden = false;
-    els.confirmSubmit.focus();
+    if (field) {
+      els.confirmInput.focus();
+      els.confirmInput.select();
+    } else {
+      els.confirmSubmit.focus();
+    }
   }
 
   function closeConfirm() {
     els.confirmOverlay.hidden = true;
+    els.confirmField.hidden = true;
+    els.confirmInput.value = '';
     state.confirm = null;
   }
 
   function runConfirm() {
     if (!state.confirm) { return; }
     var options = state.confirm;
+    var value = null;
+    if (options.field) {
+      value = els.confirmInput.value.trim();
+      // 空名称会让网关建出一条没法辨认的上游，所以在本地就拦住，请求不发出去。
+      if (value === '') {
+        showFeedback(els.confirmFeedback, '请先填一个名称。', 'error');
+        els.confirmInput.focus();
+        return;
+      }
+    }
     els.confirmSubmit.disabled = true;
-    options.run().then(function () {
+    // 返回这个 Promise，调用方（和测试）才能等到对话框真正关上。
+    return options.run(value).then(function () {
       closeConfirm();
     }).catch(function (err) {
       els.confirmSubmit.disabled = false;
@@ -6416,6 +6524,10 @@
     els.editorCancel.addEventListener('click', closeEditor);
     els.confirmSubmit.addEventListener('click', runConfirm);
     els.confirmCancel.addEventListener('click', closeConfirm);
+    // 带输入框的确认框（复制上游）里，回车就是点确定：名称已经填好，改完直接回车。
+    els.confirmInput.addEventListener('keydown', function (event) {
+      if (event.key === 'Enter') { event.preventDefault(); runConfirm(); }
+    });
     els.secretCopy.addEventListener('click', copySecret);
     els.secretClose.addEventListener('click', closeSecret);
 

@@ -70,7 +70,7 @@
   /* 表格里就地改优先级与权重的那两列：输入框右边一直给「保存」留着位置（脏了才
    * 显形，免得按钮出现时把输入框挤走），表头要落在输入框上方就得让出同样的宽度，
    * 所以这段留白写成变量，表头和输入框共用一份。 */
-  --inline-field-action: 48px;
+  --inline-field-action: 44px;
   --inline-field-gap: 6px;
 }
 
@@ -675,7 +675,7 @@ input[type="password"].field-input { font-family: var(--font-mono); }
 }
 
 .data-table thead th {
-  padding: 10px 12px;
+  padding: 10px 10px;
   text-align: left;
   font-size: 11px;
   font-weight: 600;
@@ -688,7 +688,7 @@ input[type="password"].field-input { font-family: var(--font-mono); }
 }
 
 .data-table tbody td {
-  padding: 12px 12px;
+  padding: 12px 10px;
   border-bottom: 1px solid rgba(var(--tint-rgb), 0.07);
   color: var(--text-secondary);
   vertical-align: middle;
@@ -705,6 +705,28 @@ input[type="password"].field-input { font-family: var(--font-mono); }
   font-family: var(--font-mono);
   font-size: 11px;
   color: var(--text-faint);
+}
+/* 名称下面的一行小字：这个上游实际调用的对话接口。接口原来占一列，但一个上游
+ * 的地址才是要读的那一行，接口只是它的一种属性，所以收在名称下面，省下的宽度
+ * 留给地址和操作按钮。 */
+.cell-stack { display: flex; flex-direction: column; }
+.cell-sub {
+  display: block;
+  margin-top: 2px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--text-faint);
+  white-space: nowrap;
+}
+/* 上游地址通常很长。截断成省略号会把最能区分两条上游的结尾藏起来，而这一行本来
+ * 就有两行高（名称下面还有接口），所以这里让它折行：地址完整显示。上限和下限都要
+ * 给——折行的文本最小宽度只有一个字符，不给下限的话表格会把这一列压到最窄，地址就
+ * 竖着排了。 */
+.cell-url {
+  display: block;
+  min-width: 170px;
+  max-width: 240px;
+  overflow-wrap: anywhere;
 }
 .cell-nowrap { white-space: nowrap; }
 
@@ -1096,11 +1118,14 @@ input[type="password"].field-input { font-family: var(--font-mono); }
    are for: 监控 reads the running state, 渠道 configures what is reached, 访问
    decides who may use it, 系统 is the process itself. A sidebar carries those
    groups; the content column beside it keeps the width the content needs. */
+/* 控制台的表格是它最宽的内容：上游一行有十几个字段，模型路由还要再展开一层。
+ * 所以内容列按屏幕宽度放开，只在高分宽屏上留一道上限，免得一行文字被拉到读不出
+ * 段落。窄屏由下面的断点接管，侧栏折到内容上方，把宽度让给表格。 */
 .console-shell {
   display: grid;
   grid-template-columns: 194px minmax(0, 1fr);
   gap: 20px;
-  max-width: 1560px;
+  max-width: 1920px;
   margin: 0 auto;
   padding: 20px 20px 56px;
   align-items: start;
@@ -1187,8 +1212,12 @@ input[type="password"].field-input { font-family: var(--font-mono); }
 
 /* A narrow viewport turns the sidebar into a scrolling row above the content:
    the groups are still separated, but they no longer take a column away from
-   the tables, which are what a small screen needs the width for. */
-@media (max-width: 980px) {
+   the tables, which are what a small screen needs the width for.
+   断点按上游表的需要定：这张表在内容列约 1400px 宽时每行还是两行高，再窄下去标签
+   和地址就开始层层折行，一行顶三行用。侧栏加间距正好占 254px，所以只要窗口给不到
+   1660px，就把侧栏折到上面去，把宽度让给表格——横向滚动会把最右边的操作按钮藏起
+   来，那才是真的看不到。 */
+@media (max-width: 1660px) {
   .console-shell {
     grid-template-columns: minmax(0, 1fr);
     padding: 14px 16px 40px;
@@ -1232,7 +1261,10 @@ input[type="password"].field-input { font-family: var(--font-mono); }
 .usage { display: inline-flex; flex-wrap: wrap; gap: 4px; }
 .tag-list { display: inline-flex; flex-wrap: wrap; gap: 4px; }
 
-.row-actions { display: flex; flex-wrap: nowrap; gap: 6px; justify-content: flex-end; }
+.row-actions { display: flex; flex-wrap: nowrap; gap: 4px; justify-content: flex-end; }
+/* 操作列是每个表最右边那一列，按钮多一个就宽一分，所以这里的按钮比别处紧一点：
+ * 一行放得下「检测」「复制」「编辑」「删除」四个。 */
+.row-actions .btn-small { padding: 5px 8px; }
 .data-table th.actions,
 .data-table td.actions { text-align: right; white-space: nowrap; width: 1%; }
 
@@ -1314,7 +1346,7 @@ input[type="password"].field-input { font-family: var(--font-mono); }
   justify-content: flex-end;
 }
 .weight-input {
-  width: 76px;
+  width: 62px;
   padding: 5px 8px;
   font-family: var(--font-mono);
   font-size: 12px;

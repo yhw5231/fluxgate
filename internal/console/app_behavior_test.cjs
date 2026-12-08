@@ -43,6 +43,7 @@ function loadConsole() {
     addEventListener(name, handler) { this.listeners[name] = handler; }
     click() { if (!this.disabled && this.listeners.click) return this.listeners.click(); }
     focus() { document.activeElement = this; }
+    select() { document.activeElement = this; this.selected = true; }
     contains(node) { return this === node || this.children.some(child => child.contains(node)); }
     querySelectorAll(selector) {
       const found = [];
@@ -77,6 +78,7 @@ function loadConsole() {
   const instrumented = original.replace(marker, `globalThis.consoleUnderTest={state,els,FIELDS,CHOICE_LABELS,RESOURCES,breakerLineCell,breakerResetTarget,
     runProbeSweep,probeUpstreamNow,probeChannelNow,resetLines,lineDetailRow,LINE_LEADING_MODEL,actionCell,buildField,createKeysField,createModelPicker,upstreamAPILabel,
     openUpstreamHelp,closeUpstreamHelp,upstreamHelpKeydown,renderUpstreamHelp,renderBreakers,
+    duplicateUpstream,copyUpstream,nextCopyName,openConfirm,closeConfirm,runConfirm,
     bindRequestPager,renderRequestPager,requestPages,requestsQuery,goToRequestPage,applyRequestLog,requestStatusBadge,
     stubEffects(effects){showNotice=effects.notice;showBanner=effects.banner;showAuth=effects.auth;refresh=effects.refresh;}};
     if (document.readyState === 'loading')`);
@@ -112,6 +114,17 @@ function loadConsole() {
   ui.els.breakersEmpty = new Node('div');
   ui.els.breakersTable = new Node('table');
   for (const key of ['editorOverlay', 'confirmOverlay', 'secretOverlay']) { ui.els[key] = new Node('div'); ui.els[key].hidden = true; }
+  // The confirm dialog can carry one input (the copy of an upstream needs a name
+  // for it), so the harness gives it the same elements the page does.
+  ui.els.confirmTitle = new Node('h2');
+  ui.els.confirmText = new Node('p');
+  ui.els.confirmField = new Node('div');
+  ui.els.confirmField.hidden = true;
+  ui.els.confirmFieldLabel = new Node('label');
+  ui.els.confirmInput = new Node('input');
+  ui.els.confirmFeedback = new Node('p');
+  ui.els.confirmSubmit = button('确定');
+  ui.els.confirmCancel = button('取消');
   return { ui, effects, requests, document, siteButtons, channelButtons, button, Node };
 }
 
@@ -574,6 +587,67 @@ function testBreakerTable() {
   assert.equal(ui.els.breakersBody.children.length, 0);
 }
 
+// Copying an upstream is the one row action whose form cannot be filled in by the
+// console: the keys only ever arrive masked, so the copy is made by the gateway.
+// What the console owes is the new name, and it must not send the request without
+// one.
+async function testUpstreamDuplicate() {
+  const { ui, effects, requests } = loadConsole();
+  ui.state.configuration = { resources: { upstreams: [
+    { id: 1, name: '臻速云' },
+    { id: 2, name: '臻速云（副本）' }
+  ] } };
+
+  // The action is offered beside detect/edit/delete, and only for upstreams.
+  const cell = ui.actionCell('upstreams', { id: 1, name: '臻速云' }, { actions: ['detect', 'duplicate', 'edit', 'delete'] });
+  const labels = cell.children[0].children.map(child => child.textContent);
+  assert.deepEqual(labels, ['检测', '复制', '编辑', '删除']);
+
+  // The default name steps past the copy that already exists.
+  assert.equal(ui.nextCopyName('臻速云'), '臻速云（副本 2）');
+  assert.equal(ui.nextCopyName('LongCat'), 'LongCat（副本）');
+
+  ui.duplicateUpstream({ id: 1, name: '臻速云' });
+  assert.equal(ui.els.confirmOverlay.hidden, false);
+  assert.equal(ui.els.confirmField.hidden, false);
+  assert.equal(ui.els.confirmInput.value, '臻速云（副本 2）', 'the copy is prefilled with a free name');
+  assert.equal(ui.els.confirmInput.placeholder, '新上游的名称');
+  assert.match(ui.els.confirmText.textContent, /密钥/);
+
+  // A blank name keeps the dialog open and sends nothing.
+  ui.els.confirmInput.value = '   ';
+  await ui.runConfirm();
+  assert.equal(requests.length, 0, 'an unnamed copy is never sent');
+  assert.equal(ui.els.confirmOverlay.hidden, false);
+  assert.match(ui.els.confirmFeedback.textContent, /名称/);
+
+  // A filled-in name is sent to the duplicate endpoint of that upstream.
+  ui.els.confirmInput.value = ' 新线路 ';
+  const sent = ui.runConfirm();
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].url, '/gateway/management/configuration/upstreams/1/duplicate');
+  assert.equal(requests[0].options.method, 'POST');
+  assert.deepEqual(JSON.parse(requests[0].options.body), { name: '新线路' });
+  assert.equal(ui.els.confirmOverlay.hidden, false, 'the dialog waits for the gateway');
+
+  requests[0].respond(201, { configuration: { resources: { upstreams: [] } } });
+  await sent;
+  assert.equal(ui.els.confirmOverlay.hidden, true);
+  assert.equal(ui.els.confirmField.hidden, true, 'the input belongs to the dialog that asked for it');
+  assert.match(effects.notices.at(-1), /已复制为「新线路」/);
+
+  // A refusal is reported in the dialog rather than closing it, so the operator
+  // can correct the name without starting over.
+  ui.duplicateUpstream({ id: 1, name: '臻速云' });
+  const refused = ui.runConfirm();
+  requests.at(-1).respond(400, { error: { code: 'invalid_configuration', message: 'the copy needs a name of its own' } });
+  await refused;
+  assert.equal(ui.els.confirmOverlay.hidden, false);
+  assert.match(ui.els.confirmFeedback.textContent, /name of its own/);
+  assert.equal(ui.els.confirmSubmit.disabled, false);
+  ui.closeConfirm();
+}
+
 (async () => {
   const { ui } = loadConsole();
   for (const [api, endpoint] of Object.entries({ chat_completions: '/v1/chat/completions', responses: '/v1/responses', claude: '/v1/messages' })) {
@@ -581,6 +655,7 @@ function testBreakerTable() {
     assert.equal(ui.CHOICE_LABELS.upstream_api[api], endpoint);
   }
   await testUpstreamProbe();
+  await testUpstreamDuplicate();
   await testSweep();
   await testChannelProbeFailure();
   await testDisabledModelProbe();
@@ -593,5 +668,5 @@ function testBreakerTable() {
   testBreakerHistory();
   await testModelCooldownReset();
   testBreakerTable();
-  console.log('console behavior tests passed (probes, help/editor, model picker, request pager/status, breaker table, breaker history)');
+  console.log('console behavior tests passed (probes, upstream copy, help/editor, model picker, request pager/status, breaker table, breaker history)');
 })().catch(error => { console.error(error); process.exitCode = 1; });

@@ -221,6 +221,9 @@ func (s *Server) Handler() http.Handler {
 	// Reading a client key back, for the operator who lost one. It is a POST
 	// because it is a deliberate action on one row rather than a listing.
 	mux.HandleFunc("POST /management/configuration/keys/{id}/reveal", s.handleConfigurationKeyReveal)
+	// Copying an upstream, keys included. It is a create the console cannot make
+	// from a form, because the keys it holds are only ever shown masked.
+	mux.HandleFunc("POST /management/configuration/upstreams/{id}/duplicate", s.handleConfigurationUpstreamDuplicate)
 	// The runtime policy is stored like configuration but is not a row of a
 	// table, so it has its own endpoint rather than a resource name.
 	mux.HandleFunc("PUT /management/policy", s.handlePolicyUpdate)

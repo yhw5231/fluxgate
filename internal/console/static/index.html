@@ -819,6 +819,12 @@
       </header>
       <div class="modal-body">
         <p class="modal-note" id="confirm-text"></p>
+        <!-- 有的确认要一个值才做得完（复制上游时的新名称）。没有要求值的时候这一
+             行是隐藏的，确认框仍然只是一句「确定吗」。 -->
+        <div class="field" id="confirm-field" hidden>
+          <label class="field-label" for="confirm-input" id="confirm-field-label">名称</label>
+          <input id="confirm-input" class="field-input" type="text" autocomplete="off">
+        </div>
         <p id="confirm-feedback" class="settings-feedback" role="alert" hidden></p>
       </div>
       <footer class="modal-actions">

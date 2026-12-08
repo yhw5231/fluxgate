@@ -53,6 +53,10 @@ type ConfigurationStore interface {
 	// UpstreamKey reads the first key of a stored upstream, for the model probe
 	// that has to present a credential the console is never shown.
 	UpstreamKey(ctx context.Context, id int64) (string, error)
+	// UpstreamDraft reads one upstream as the values that create a copy of it,
+	// keys included, for the console's duplicate action. The keys are the part a
+	// console listing masks, so a copy cannot be assembled from a form.
+	UpstreamDraft(ctx context.Context, id int64) (map[string]any, error)
 	// DownstreamKey reads the stored value of one client key, for the console
 	// action that shows an operator a credential of their own back.
 	DownstreamKey(ctx context.Context, id int64) (string, error)
@@ -172,6 +176,50 @@ func (s *Server) handleConfigurationUpdate(w http.ResponseWriter, r *http.Reques
 	}
 	s.logConfigurationChange(r, "console_configuration_updated", resource, id)
 	s.respondWithWrite(w, r, http.StatusOK, map[string]any{"row": maskRow(row, resource)})
+}
+
+// handleConfigurationUpstreamDuplicate creates a second upstream from an existing
+// one.
+//
+//	POST /management/configuration/upstreams/{id}/duplicate
+//
+// It is not a plain create with the fields of another row: the keys of an
+// upstream are only ever shown to the console masked, so a form cannot carry them
+// into a new row. The gateway assembles the copy from what it stores, which is
+// what makes the duplicate immediately usable — the operator renames it and
+// changes only what differs, instead of pasting the keys again.
+func (s *Server) handleConfigurationUpstreamDuplicate(w http.ResponseWriter, r *http.Request) {
+	if !s.authorizeConfigurationWrite(w, r) {
+		return
+	}
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	values, ok := decodeConfigurationBody(w, r)
+	if !ok {
+		return
+	}
+	name, _ := values["name"].(string)
+	if strings.TrimSpace(name) == "" {
+		writeError(w, http.StatusBadRequest, "invalid_configuration",
+			"the copy needs a name of its own")
+		return
+	}
+
+	draft, err := s.ConfigStore.UpstreamDraft(r.Context(), id)
+	if err != nil {
+		s.writeConfigurationFailure(w, r, err)
+		return
+	}
+	draft["name"] = name
+	row, err := s.ConfigStore.CreateResource(r.Context(), "upstreams", draft)
+	if err != nil {
+		s.writeConfigurationFailure(w, r, err)
+		return
+	}
+	s.logConfigurationChange(r, "console_configuration_duplicated", "upstreams", rowID(row))
+	s.respondWithWrite(w, r, http.StatusCreated, map[string]any{"row": maskRow(row, "upstreams")})
 }
 
 // handleConfigurationDelete removes one row, refusing while other configuration

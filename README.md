@@ -377,9 +377,21 @@ how that upstream's lines currently stand, and expanding a row lists them. 检�
 checks one upstream on the spot — one small request per key it can ask about, answered
 while the operator waits, with the number of healthy lines in the notice and the full
 results under 探测 — and 检测全部 starts the background sweep of every line instead.
-The 帮助 button opens the field-by-field explanation of the upstream form, which is
+复制 copies an upstream, keys included, under a name the operator types in the dialog
+that asks for it; the copy is a separate upstream with its own lines, so it can be given
+other keys, another address, or a lower priority without touching the original. The
+帮助 button opens the field-by-field explanation of the upstream form, which is
 deliberately not printed in the form itself: the editor is a form to fill in, and what
 each field means lives one click away, in a dialog that scrolls on its own.
+
+Each row states the upstream's conversational protocol on a second line under its name
+(`/v1/responses`, `/v1/messages`, or 跟随 for the caller's own), and the address is
+allowed to wrap rather than being cut short: the tail of an address is what tells two
+upstreams apart. Both are width decisions as much as editorial ones — the upstream table
+is the widest the console has, and a row that fits is a row whose 检测, 复制, 编辑 and
+删除 stay on screen. The content column is therefore as wide as the screen allows (up to
+1920px), and the sidebar folds above the content below 1660px, which is the point at
+which the table would otherwise start wrapping every row into three lines.
 
 The upstream form is built around the things that actually vary between
 upstreams:
@@ -729,6 +741,7 @@ Management endpoints:
 - `DELETE /management/configuration/{resource}/{id}`
 - `POST /management/configuration/keys/{id}/rotate`
 - `POST /management/configuration/keys/{id}/reveal`
+- `POST /management/configuration/upstreams/{id}/duplicate`
 - `PUT /management/policy`
 - `POST /management/upstreams/models`
 - `POST /management/breakers/reset`
@@ -772,6 +785,14 @@ this answers one request for one key and is recorded in the audit log as
 gate is the one writes use: a console credential, a configured write store, and the
 gateway's own origin. Upstream keys cannot be read this way; those belong to the
 upstream, and the gateway is the only party that needs them.
+
+An upstream is copied by the gateway rather than from a console form, for the same
+reason: `POST /management/configuration/upstreams/{id}/duplicate` with `{"name": "…"}`
+reads the stored address, keys, models, priority, weights, limits and header settings,
+and creates a second upstream from them, lines included, so both are routable at once.
+A copy the console assembled would carry the mask it was shown instead of the key, which
+is why the name is the only thing the request has to supply. The copy is recorded in the
+audit log as `console_configuration_duplicated` under its own row id.
 
 `GET /management/snapshot` reports the running state: the routable models, the recorded
 circuits, and one entry per line with its effective `enabled` flag alongside a `state`

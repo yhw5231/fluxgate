@@ -593,6 +593,53 @@ func TestConsoleCarriesTheManagementViewsAndEditor(t *testing.T) {
 	}
 }
 
+// 上游表是最宽的一张表：一行有十几个字段，最右边还有四个操作按钮。它曾经比内容
+// 列宽一百多像素，于是最右边的按钮被横向滚动藏起来，页面看起来是「显示不全」。现在
+// 宽度按表的需要给：侧栏在内容列装不下这张表时就折到上方，接口并进名称那一格，地址
+// 只给一个上限、允许折行。这些都是宽度上的决定，所以在这里钉住。
+func TestUpstreamTableFitsTheContentColumn(t *testing.T) {
+	stylesheet := consoleAsset(t, "/console/styles.css")
+	if rule := cssRule(stylesheet, ".console-shell"); strings.Contains(rule, "max-width: 1560px") {
+		t.Error("the console column is capped below the width the upstream table needs")
+	}
+	// 侧栏占的那一列宽度正是表格缺的那一段，所以断点必须高于侧栏还有意义的最窄窄屏。
+	if !strings.Contains(stylesheet, "@media (max-width: 1660px)") {
+		t.Error("the sidebar no longer folds away before the upstream table gets clipped")
+	}
+	for _, wanted := range []string{".cell-sub {", ".cell-url {"} {
+		if !strings.Contains(stylesheet, wanted) {
+			t.Errorf("stylesheet is missing %s", wanted)
+		}
+	}
+
+	script := consoleScript(t)
+	for _, wanted := range []string{
+		"upstreamNameCell(row)", "upstreamURLCell(row)", "'cell-sub'", "'mono cell-url'",
+		// 复制由网关完成：控制台只送出新的名称，密钥从不经过浏览器。
+		"actions: ['detect', 'duplicate', 'edit', 'delete']",
+		"'/management/configuration/upstreams/' + id + '/duplicate'",
+		"function nextCopyName(name)", "'（副本）'",
+	} {
+		if !strings.Contains(script, wanted) {
+			t.Errorf("console script is missing %q", wanted)
+		}
+	}
+	if strings.Contains(script, "label: '接口', title:") {
+		t.Error("the interface column is back; it belongs under the upstream's name")
+	}
+
+	// 复制需要一个新的名称，确认框因此要有一个输入框，而其它确认框仍然只是一句话。
+	page := consoleAsset(t, "/console/")
+	for _, wanted := range []string{`id="confirm-field"`, `id="confirm-input"`, `id="confirm-field-label"`} {
+		if !strings.Contains(page, wanted) {
+			t.Errorf("confirm dialog is missing %q", wanted)
+		}
+	}
+	if !strings.Contains(page, `class="field" id="confirm-field" hidden`) {
+		t.Error("the confirm input must start hidden: a delete still asks a single question")
+	}
+}
+
 // The management script must write through the same origin-relative paths it
 // reads, and it must never fall back to storing a credential in the browser.
 func TestConsoleScriptWritesConfigurationThroughTheApi(t *testing.T) {
