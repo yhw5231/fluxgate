@@ -81,6 +81,11 @@ type Server struct {
 	// each answer cost, as the upstream reported it. When nil, no usage is
 	// recorded and the usage endpoints answer 503.
 	Usage UsageLog
+	// Traffic reads persistent calendar totals from the connection meter.
+	Traffic         TrafficReader
+	TrafficLocation *time.Location
+	// PoolHTTP is shared by proxy-pool management calls, including their traffic.
+	PoolHTTP *http.Client
 	// Probes runs the account health schedule and keeps its record. When nil, no
 	// probe runs and the probe endpoints answer 503.
 	Probes ProbeService
@@ -239,6 +244,7 @@ func (s *Server) Handler() http.Handler {
 	// stated over a window, by model, upstream, and client key.
 	mux.HandleFunc("GET /management/usage", s.handleUsage)
 	mux.HandleFunc("DELETE /management/usage", s.handleUsageClear)
+	mux.HandleFunc("GET /management/traffic", s.handleTraffic)
 	// What the account health probes found, and how to ask for a check now.
 	mux.HandleFunc("GET /management/probes", s.handleProbes)
 	mux.HandleFunc("POST /management/probes/run", s.handleProbeRun)

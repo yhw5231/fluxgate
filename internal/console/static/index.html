@@ -119,6 +119,10 @@
             <svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
             <span>用量</span>
           </button>
+          <button class="nav-item" type="button" data-view="traffic">
+            <svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3v18m-4-4 4 4 4-4M17 21V3m-4 4 4-4 4 4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            <span>流量</span>
+          </button>
           <button class="nav-item" type="button" data-view="probes">
             <svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h4l2-6 3 12 2.5-7 2 4h4.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
             <span>探测</span>
@@ -390,6 +394,44 @@
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
           <p data-empty-text>这个时间范围还没有用量记录。经过网关的每个请求都会记在这里。</p>
         </div>
+      </section>
+    </main>
+
+    <main class="container" data-view-panel="traffic" hidden>
+      <section class="panel">
+        <header class="panel-header">
+          <div class="panel-title">
+            <span class="title-tick" aria-hidden="true"></span>
+            <h2>网关流量</h2>
+            <span class="panel-meta" data-traffic-meta></span>
+          </div>
+          <div class="panel-actions"><span class="panel-note">每 10 秒自动刷新 &middot; <span data-next-refresh>&mdash;</span></span></div>
+        </header>
+        <p class="panel-help">按网关视角统计所有连接：<strong>入站 = 客户端发来 + 上游返回，出站 = 发给客户端 + 发给上游</strong>。包括接口、管理台、健康检查、探测、重试和媒体传输，按实际读写时刻归入自然周期；自然周从周一开始。计量 TCP 连接传输的字节，包含 HTTP 头、TLS 与代理握手，不含 IP/TCP 包头和重传。网关两侧各自计数，同一段转发内容通常会同时产生入站和出站流量。</p>
+        <div class="panel-toolbar">
+          <label class="toolbar-label" for="traffic-period">统计周期</label>
+          <select id="traffic-period" class="filter-input">
+            <option value="day">自然日</option>
+            <option value="week">自然周</option>
+            <option value="month">自然月</option>
+          </select>
+          <label class="toolbar-label" for="traffic-date">所在日期</label>
+          <input id="traffic-date" class="filter-input" type="date" aria-describedby="traffic-date-help">
+          <span id="traffic-date-help" class="toolbar-label">留空查看当前周期</span>
+        </div>
+        <div class="stats-grid usage-stats" aria-label="所选周期流量">
+          <article class="stat-card"><div class="stat-body"><span class="stat-label">入站流量</span><span class="stat-value" data-traffic-stat="inbound_bytes">&mdash;</span><span class="stat-sub">客户端发来 + 上游返回</span></div></article>
+          <article class="stat-card"><div class="stat-body"><span class="stat-label">出站流量</span><span class="stat-value" data-traffic-stat="outbound_bytes">&mdash;</span><span class="stat-sub">发给客户端 + 发给上游</span></div></article>
+          <article class="stat-card"><div class="stat-body"><span class="stat-label">总流量</span><span class="stat-value" data-traffic-stat="total_bytes">&mdash;</span><span class="stat-sub">入站 + 出站</span></div></article>
+        </div>
+        <p class="panel-help" data-traffic-coverage>启用后开始累计，历史汇总长期保留。</p>
+        <div class="table-wrap">
+          <table class="data-table" data-traffic-table>
+            <thead><tr><th>自然周期</th><th class="num">客户端发来</th><th class="num">发给客户端</th><th class="num">上游返回</th><th class="num">发给上游</th><th class="num">入站合计</th><th class="num">出站合计</th><th class="num">总流量</th></tr></thead>
+            <tbody data-traffic-body></tbody>
+          </table>
+        </div>
+        <div class="empty-state" data-traffic-empty hidden><p data-empty-text>正在读取流量统计。</p></div>
       </section>
     </main>
 

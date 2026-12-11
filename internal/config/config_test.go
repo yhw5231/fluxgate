@@ -6,12 +6,17 @@ import (
 	"time"
 
 	"github.com/yhw5231/fluxgate/internal/breaker"
+	"github.com/yhw5231/fluxgate/internal/traffic"
 )
 
 func TestDefaultProductionSettings(t *testing.T) {
+	t.Setenv("FLUXGATE_TRAFFIC_TIMEZONE", "")
 	cfg := Default()
 	if cfg.Address == "" || cfg.DatabasePath == "" {
 		t.Fatal("default address and database path must be configured")
+	}
+	if cfg.TrafficTimezone != traffic.DefaultTimezone {
+		t.Fatalf("traffic timezone = %q, want %q", cfg.TrafficTimezone, traffic.DefaultTimezone)
 	}
 	if cfg.MaxRequestBodyBytes <= 0 || cfg.RequestTimeout <= 0 {
 		t.Fatal("default request limits must be positive")
@@ -69,6 +74,7 @@ func TestDefaultProductionSettings(t *testing.T) {
 func TestLoadOverridesProductionSettings(t *testing.T) {
 	t.Setenv("FLUXGATE_ADDRESS", "127.0.0.1:9090")
 	t.Setenv("FLUXGATE_DATABASE_PATH", "test.db")
+	t.Setenv("FLUXGATE_TRAFFIC_TIMEZONE", "America/New_York")
 	t.Setenv("FLUXGATE_MAX_BODY_BYTES", "4096")
 	t.Setenv("FLUXGATE_REQUEST_TIMEOUT", "45s")
 	t.Setenv("FLUXGATE_MEDIA_REQUEST_TIMEOUT", "7m")
@@ -93,6 +99,9 @@ func TestLoadOverridesProductionSettings(t *testing.T) {
 	cfg, err := Load()
 	if err != nil {
 		t.Fatalf("Load() error = %v", err)
+	}
+	if cfg.TrafficTimezone != "America/New_York" {
+		t.Fatalf("traffic timezone = %q", cfg.TrafficTimezone)
 	}
 	if cfg.Address != "127.0.0.1:9090" || cfg.DatabasePath != "test.db" || cfg.MaxRequestBodyBytes != 4096 {
 		t.Fatalf("basic overrides not loaded: %#v", cfg)

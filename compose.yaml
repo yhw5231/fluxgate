@@ -32,6 +32,7 @@ services:
       FLUXGATE_ADDRESS: ":8081"
       # 容器内 SQLite 数据库文件路径（对应下方挂载到 /data 的宿主机目录）
       FLUXGATE_DATABASE_PATH: "/data/hub.db"
+      FLUXGATE_TRAFFIC_TIMEZONE: "${FLUXGATE_TRAFFIC_TIMEZONE:-Asia/Shanghai}"
       # 管理端点/控制台的访问令牌，供脚本和自动化调用管理接口；留空则只接受账号会话
       FLUXGATE_MANAGEMENT_TOKEN: "${FLUXGATE_MANAGEMENT_TOKEN:-}"
       # 控制台管理员初始密码；留空则首次启动创建 admin/admin 并强制登录后改密

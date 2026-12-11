@@ -190,12 +190,14 @@ func (p *TransportPool) Transport(resolved ResolvedProxy) (*http.Transport, erro
 		case "http", "https":
 			transport.Proxy = http.ProxyURL(resolved.URL)
 		case "socks5", "socks5h":
-			dialer, err := socksDialer(resolved.URL)
+			// Forward through the base dialer so socket accounting and connection
+			// timeouts also cover the SOCKS handshake.
+			dialer, err := socksDialerWithForward(resolved.URL, transport.DialContext)
 			if err != nil {
 				return nil, err
 			}
 			transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
-				return dialer.Dial(network, address)
+				return dialer.(proxy.ContextDialer).DialContext(ctx, network, address)
 			}
 		default:
 			return nil, fmt.Errorf("unsupported proxy scheme %q", resolved.URL.Scheme)
@@ -206,12 +208,32 @@ func (p *TransportPool) Transport(resolved ResolvedProxy) (*http.Transport, erro
 }
 
 func socksDialer(proxyURL *url.URL) (proxy.Dialer, error) {
+	return socksDialerWithForward(proxyURL, nil)
+}
+
+type forwardDialer struct {
+	dial func(context.Context, string, string) (net.Conn, error)
+}
+
+func (d forwardDialer) Dial(network, address string) (net.Conn, error) {
+	return d.DialContext(context.Background(), network, address)
+}
+
+func (d forwardDialer) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
+	return d.dial(ctx, network, address)
+}
+
+func socksDialerWithForward(proxyURL *url.URL, dial func(context.Context, string, string) (net.Conn, error)) (proxy.Dialer, error) {
 	var auth *proxy.Auth
 	if proxyURL.User != nil {
 		password, _ := proxyURL.User.Password()
 		auth = &proxy.Auth{User: proxyURL.User.Username(), Password: password}
 	}
-	dialer, err := proxy.SOCKS5("tcp", proxyURL.Host, auth, proxy.Direct)
+	var forward proxy.Dialer = proxy.Direct
+	if dial != nil {
+		forward = forwardDialer{dial: dial}
+	}
+	dialer, err := proxy.SOCKS5("tcp", proxyURL.Host, auth, forward)
 	if err != nil {
 		return nil, fmt.Errorf("create SOCKS5 dialer: %w", err)
 	}

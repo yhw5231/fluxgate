@@ -26,6 +26,8 @@ import (
 	"github.com/yhw5231/fluxgate/internal/proxypool"
 	"github.com/yhw5231/fluxgate/internal/router"
 	"github.com/yhw5231/fluxgate/internal/store"
+	"github.com/yhw5231/fluxgate/internal/traffic"
+	"github.com/yhw5231/fluxgate/internal/upstream"
 	"github.com/yhw5231/fluxgate/internal/version"
 )
 
@@ -117,6 +119,44 @@ func run(parent context.Context, logger *slog.Logger) error {
 	if err := persistentStore.EnsureUpstreamSchema(parent); err != nil {
 		return err
 	}
+	if err := persistentStore.EnsureTrafficSchema(parent, cfg.TrafficTimezone); err != nil {
+		return err
+	}
+	trafficLocation, err := time.LoadLocation(cfg.TrafficTimezone)
+	if err != nil {
+		return err
+	}
+	trafficMeter := traffic.NewMeter(persistentStore, trafficLocation)
+	// Keep writes off the socket path; queries flush first for a live view.
+	stopTraffic := make(chan struct{})
+	trafficDone := make(chan struct{})
+	go func() {
+		defer close(trafficDone)
+		ticker := time.NewTicker(5 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stopTraffic:
+				return
+			case <-ticker.C:
+				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+				err := trafficMeter.Flush(ctx)
+				cancel()
+				if err != nil {
+					logger.Error("traffic_flush_failed", "error", err.Error())
+				}
+			}
+		}
+	}()
+	defer func() {
+		close(stopTraffic)
+		<-trafficDone
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := trafficMeter.Flush(ctx); err != nil {
+			logger.Error("traffic_final_flush_failed", "error", err.Error())
+		}
+	}()
 
 	// A circuit filed under a credential now carries the upstream it belongs to, so
 	// the circuits a previous release recorded under the credential alone are filed
@@ -156,10 +196,10 @@ func run(parent context.Context, logger *slog.Logger) error {
 	warnResponseHeaderTimeout(logger, cfg, runtime.RequestTimeout)
 
 	baseTransport := http.DefaultTransport.(*http.Transport).Clone()
-	baseTransport.DialContext = (&net.Dialer{
+	baseTransport.DialContext = trafficMeter.DialContext((&net.Dialer{
 		Timeout:   cfg.ConnectTimeout,
 		KeepAlive: 30 * time.Second,
-	}).DialContext
+	}).DialContext)
 	baseTransport.TLSHandshakeTimeout = cfg.TLSHandshakeTimeout
 	baseTransport.ResponseHeaderTimeout = cfg.ResponseHeaderTimeout
 	baseTransport.IdleConnTimeout = cfg.IdleConnTimeout
@@ -191,6 +231,8 @@ func run(parent context.Context, logger *slog.Logger) error {
 	// first request through that account and remembered, so the address an upstream
 	// sees does not change with the gateway's uptime.
 	poolManager := proxypool.NewManager(persistentStore)
+	poolHTTP := &http.Client{Transport: baseTransport, Timeout: 15 * time.Second}
+	poolManager.HTTP = poolHTTP
 	poolBindings := newPoolBindings()
 	poolBindings.Set(configuration)
 	proxyResolver.PoolURL = func(credential string) (string, error) {
@@ -279,6 +321,10 @@ func run(parent context.Context, logger *slog.Logger) error {
 		BreakerReset:        breakerStore,
 		RequestLog:          persistentStore,
 		Usage:               persistentStore,
+		Traffic:             trafficMeter,
+		TrafficLocation:     trafficLocation,
+		PoolHTTP:            poolHTTP,
+		Prober:              &upstream.Client{Pool: transportPool},
 		Probes:              probeService,
 		PinStore:            persistentStore,
 		Pools:               poolManager,
@@ -327,6 +373,12 @@ func run(parent context.Context, logger *slog.Logger) error {
 		WriteTimeout:      cfg.WriteTimeout,
 		IdleTimeout:       cfg.IdleTimeout,
 	}
+	defer httpServer.Close()
+	listener, err := net.Listen("tcp", cfg.Address)
+	if err != nil {
+		return err
+	}
+	defer listener.Close()
 
 	signalContext, stopSignals := signal.NotifyContext(parent, os.Interrupt, syscall.SIGTERM)
 	defer stopSignals()
@@ -339,7 +391,7 @@ func run(parent context.Context, logger *slog.Logger) error {
 			"model_count", len(configuration.Models),
 			"channel_count", len(configuration.Channels),
 		)
-		serveErrors <- httpServer.ListenAndServe()
+		serveErrors <- httpServer.Serve(trafficMeter.Listener(listener))
 	}()
 
 	select {

@@ -203,7 +203,7 @@ func (s *Server) handlePoolTest(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "unknown_pool", "no pool has that id")
 		return
 	}
-	client := &proxypool.Client{BaseURL: pool.AdminURL, Token: pool.Token}
+	client := &proxypool.Client{BaseURL: pool.AdminURL, Token: pool.Token, HTTP: s.PoolHTTP}
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 	defer cancel()
 	status, err := client.Status(ctx)

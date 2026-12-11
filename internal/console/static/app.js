@@ -26,14 +26,14 @@
 
   /* 管理视图 = 概览之外的视图，它们读取的是可写的配置清单。设置页也读取配置，
    * 因为运行策略和配置一起返回。 */
-  var VIEWS = ['overview', 'usage', 'probes', 'upstream', 'routes', 'pins', 'requests', 'keys', 'proxies', 'pools', 'settings'];
+  var VIEWS = ['overview', 'usage', 'traffic', 'probes', 'upstream', 'routes', 'pins', 'requests', 'keys', 'proxies', 'pools', 'settings'];
   /* 请求记录页读的是网关自己的日志，不依赖配置清单，所以它不在 MANAGEMENT_VIEWS
    * 里：配置读不出来的时候，记录仍然看得到。 */
   var MANAGEMENT_VIEWS = { upstream: true, routes: true, pins: true, keys: true, proxies: true, pools: true, settings: true };
   /* 会自己刷新的视图：概览读取运行时快照，路由页读取每条线路的实时状态，请求
    * 记录页读的是一份还在增长的日志。其余视图是可编辑的配置表，只能在操作者
    * 自己触发时重画。 */
-  var LIVE_VIEWS = { overview: true, usage: true, probes: true, routes: true, requests: true };
+  var LIVE_VIEWS = { overview: true, usage: true, traffic: true, probes: true, routes: true, requests: true };
 
   /* The settings view groups its panels by function and shows one group at a
    * time, so no single page carries the account, the runtime policy and the
@@ -46,6 +46,7 @@
   var VIEW_GROUPS = {
     overview: '监控',
     usage: '监控',
+    traffic: '监控',
     probes: '监控',
     requests: '监控',
     upstream: '渠道',
@@ -60,6 +61,7 @@
   var VIEW_TITLES = {
     overview: '概览',
     usage: '用量',
+    traffic: '流量',
     probes: '探测',
     requests: '请求记录',
     upstream: '上游',
@@ -91,6 +93,7 @@
     // usage holds the token accounting over the window the operator picked. It is
     // read on its own so a usage refresh never waits on the configuration.
     usage: { window: '7d', summary: null, error: null },
+    traffic: { period: 'day', date: '', summary: null, error: null },
     // probes holds the lines a probe could ask, and what the probes found.
     probes: { targets: [], runs: [], total: 0, retention: null, policy: null, error: null, running: false, sites: {}, channels: {} },
     // poolLeases holds the leases the gateway holds from its pools.
@@ -197,6 +200,14 @@
     document.querySelectorAll('[data-usage-table]').forEach(function (table) {
       els.usageTables[table.getAttribute('data-usage-table')] = table.querySelector('tbody');
     });
+    els.trafficPeriod = $('traffic-period');
+    els.trafficDate = $('traffic-date');
+    els.trafficMeta = document.querySelector('[data-traffic-meta]');
+    els.trafficCoverage = document.querySelector('[data-traffic-coverage]');
+    els.trafficBody = document.querySelector('[data-traffic-body]');
+    els.trafficTable = document.querySelector('[data-traffic-table]');
+    els.trafficEmpty = document.querySelector('[data-traffic-empty]');
+    els.trafficStats = document.querySelectorAll('[data-traffic-stat]');
 
     // The probe view: which lines could be asked and how each last answered, the
     // kind of each check that ran, and the two actions (a sweep now, and one line
@@ -1845,6 +1856,8 @@
     var wantsConfiguration = MANAGEMENT_VIEWS[state.view] || !state.configuration;
     var wantsRequests = state.view === 'requests';
     var wantsUsage = state.view === 'usage';
+    var wantsTraffic = state.view === 'traffic';
+    var trafficURL = trafficQuery();
     var wantsProbes = state.view === 'probes';
     var wantsPools = state.view === 'pools';
     var calls = [request('/management/status'), request('/management/snapshot')];
@@ -1866,6 +1879,11 @@
       calls.push(request('/management/usage?window=' + encodeURIComponent(state.usage.window)));
     }
     var probesIndex = -1;
+    var trafficIndex = -1;
+    if (wantsTraffic) {
+      trafficIndex = calls.length;
+      calls.push(request(trafficURL));
+    }
     if (wantsProbes) {
       probesIndex = calls.length;
       calls.push(request('/management/probes?limit=100'));
@@ -1920,6 +1938,9 @@
       if (usageIndex !== -1) {
         applyUsage(results[usageIndex]);
       }
+      if (trafficIndex !== -1 && trafficURL === trafficQuery()) {
+        applyTraffic(results[trafficIndex]);
+      }
       if (probesIndex !== -1) {
         applyProbes(results[probesIndex]);
       }
@@ -1935,6 +1956,7 @@
       renderRouting();
       renderRequests();
       renderUsage();
+      renderTraffic();
       renderProbes();
       renderPoolLeases();
       renderPolicy();
@@ -1945,6 +1967,8 @@
       state.loading = false;
       els.refresh.classList.remove('spinning');
       resetCountdown();
+      // A filter change while the previous read was pending needs its own read.
+      if (state.view === 'traffic' && (!wantsTraffic || trafficURL !== trafficQuery())) { refresh(); }
     });
   }
 
@@ -3008,6 +3032,69 @@
    * 密钥分组后的同一批数字。数字是上游在响应里自报的，网关不估算，所以「请求数」
    * 与「已计量」的差就是上游没回 usage 的请求——那是未知，不是零。
    */
+
+  function trafficQuery() {
+    var query = '/management/traffic?period=' + encodeURIComponent(state.traffic.period) + '&count=14';
+    if (state.traffic.date) { query += '&date=' + encodeURIComponent(state.traffic.date); }
+    return query;
+  }
+
+  function applyTraffic(result) {
+    state.traffic.summary = result && result.ok ? result.body : null;
+    state.traffic.error = state.traffic.summary ? null : errorMessage(result && result.body, '读取流量统计失败。');
+  }
+
+  function formatBytes(value) {
+    var bytes = Number(value);
+    if (!isFinite(bytes) || bytes < 0) { return '—'; }
+    if (bytes < 1024) { return bytes.toLocaleString('zh-CN') + ' B'; }
+    var units = ['KiB', 'MiB', 'GiB', 'TiB', 'PiB'];
+    var index = -1;
+    do { bytes /= 1024; index++; } while (bytes >= 1024 && index < units.length - 1);
+    return bytes.toLocaleString('zh-CN', { maximumFractionDigits: 2 }) + ' ' + units[index];
+  }
+
+  function trafficPeriodLabel(bucket, period) {
+    var since = bucket.since.slice(0, 10);
+    if (period === 'day') { return since; }
+    // Operate on calendar dates, independent of the browser's own timezone.
+    var last = new Date(bucket.until.slice(0, 10) + 'T00:00:00Z');
+    last.setUTCDate(last.getUTCDate() - 1);
+    return since + ' ~ ' + last.toISOString().slice(0, 10);
+  }
+
+  function renderTraffic() {
+    if (!els.trafficBody) { return; }
+    var summary = state.traffic.summary;
+    els.trafficBody.textContent = '';
+    els.trafficTable.hidden = !summary;
+    els.trafficEmpty.hidden = !!summary;
+    els.trafficStats.forEach(function (node) {
+      var value = summary ? summary.current[node.getAttribute('data-traffic-stat')] : null;
+      node.textContent = summary ? formatBytes(value) : '—';
+      node.title = summary ? formatTokens(value) + ' 字节' : '';
+    });
+    if (!summary) {
+      els.trafficMeta.textContent = state.traffic.error || '正在读取';
+      els.trafficCoverage.textContent = '';
+      els.trafficEmpty.querySelector('[data-empty-text]').textContent = state.traffic.error || '正在读取流量统计。';
+      return;
+    }
+    els.trafficMeta.textContent = trafficPeriodLabel(summary.current, summary.period) + ' · ' + summary.timezone;
+    els.trafficCoverage.textContent = '自 ' + formatTimestamp(summary.started_at) + ' 开始累计；此前流量未记录。当前周期持续更新，历史汇总长期保留，不受请求记录和 token 用量的开关、清空或保留条数影响。每 5 秒落盘，正常退出时保存，异常终止可能丢失尚未落盘的数据。';
+    var fields = ['client_inbound_bytes', 'client_outbound_bytes', 'upstream_inbound_bytes',
+      'upstream_outbound_bytes', 'inbound_bytes', 'outbound_bytes', 'total_bytes'];
+    (summary.history || []).forEach(function (bucket) {
+      var row = document.createElement('tr');
+      cell(row, trafficPeriodLabel(bucket, summary.period), 'mono');
+      fields.forEach(function (field) {
+        var label = element('span', '', formatBytes(bucket[field]));
+        label.title = formatTokens(bucket[field]) + ' 字节';
+        cell(row, label, 'num');
+      });
+      els.trafficBody.appendChild(row);
+    });
+  }
 
   function applyUsage(result) {
     if (result && result.ok && result.body) {
@@ -6474,6 +6561,18 @@
     }
     if (els.usageClear) {
       els.usageClear.addEventListener('click', clearUsageLog);
+    }
+    if (els.trafficPeriod) {
+      [els.trafficPeriod, els.trafficDate].forEach(function (input) {
+        input.addEventListener('change', function () {
+          state.traffic.period = els.trafficPeriod.value;
+          state.traffic.date = els.trafficDate.value;
+          state.traffic.summary = null;
+          state.traffic.error = null;
+          renderTraffic();
+          refresh();
+        });
+      });
     }
     if (els.probesRunAll) {
       els.probesRunAll.addEventListener('click', function () { runProbeSweep(); });

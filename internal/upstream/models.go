@@ -137,6 +137,8 @@ type Client struct {
 	// HTTP overrides how a probe connects. When set it is used as given, which
 	// is how a test drives the probe without a network.
 	HTTP *http.Client
+	// Pool shares the gateway's configured and metered outbound connections.
+	Pool *proxy.TransportPool
 	// Timeout bounds one probe. A console request should not hang on an upstream
 	// that never answers.
 	Timeout time.Duration
@@ -222,12 +224,19 @@ func (c *Client) dispatch(request Request, target *url.URL) (*http.Client, outbo
 	if resolved.URL != nil {
 		route.URL = resolved.URL.String()
 	}
-	pool := proxy.NewTransportPool(nil)
+	pool := c.Pool
+	if pool == nil {
+		pool = proxy.NewTransportPool(nil)
+	}
 	transport, err := pool.Transport(resolved)
 	if err != nil {
 		return nil, route, func() {}, failure(ReasonInvalidProxy, 0, err.Error())
 	}
-	return &http.Client{Transport: transport}, route, transport.CloseIdleConnections, nil
+	release := transport.CloseIdleConnections
+	if c.Pool != nil {
+		release = func() {}
+	}
+	return &http.Client{Transport: transport}, route, release, nil
 }
 
 // errNotFound marks an endpoint the upstream does not serve.

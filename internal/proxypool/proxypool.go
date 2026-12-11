@@ -221,6 +221,7 @@ type Store interface {
 // Manager decides which lease each account uses and renders the SOCKS5 address.
 type Manager struct {
 	Store Store
+	HTTP  *http.Client
 	// SocksTimeout bounds one management call.
 	SocksTimeout time.Duration
 
@@ -264,7 +265,7 @@ func (m *Manager) Acquire(ctx context.Context, pool Pool, siteID int64, ownerKey
 	if err := m.load(ctx); err != nil {
 		return "", err
 	}
-	client := &Client{BaseURL: pool.AdminURL, Token: pool.Token}
+	client := &Client{BaseURL: pool.AdminURL, Token: pool.Token, HTTP: m.HTTP}
 
 	m.mu.Lock()
 	existing, known := m.assignments[owner]
@@ -317,7 +318,7 @@ func (m *Manager) Rotate(ctx context.Context, pool Pool, ownerKey string) (Assig
 	if !known {
 		return Assignment{}, fmt.Errorf("no lease is assigned to that account")
 	}
-	client := &Client{BaseURL: pool.AdminURL, Token: pool.Token}
+	client := &Client{BaseURL: pool.AdminURL, Token: pool.Token, HTTP: m.HTTP}
 	status, statusErr := client.Status(ctx)
 	lease, err := client.Rotate(ctx, existing.LeaseID)
 	if err != nil {
@@ -359,7 +360,7 @@ func (m *Manager) Release(ctx context.Context, pool Pool, ownerKey string) error
 	if !known {
 		return nil
 	}
-	client := &Client{BaseURL: pool.AdminURL, Token: pool.Token}
+	client := &Client{BaseURL: pool.AdminURL, Token: pool.Token, HTTP: m.HTTP}
 	if err := client.Release(ctx, existing.LeaseID); err != nil && !IsNotFound(err) {
 		return fmt.Errorf("release the lease: %w", err)
 	}

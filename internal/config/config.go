@@ -11,6 +11,7 @@ import (
 	"github.com/yhw5231/fluxgate/internal/breaker"
 	"github.com/yhw5231/fluxgate/internal/domain"
 	"github.com/yhw5231/fluxgate/internal/policy"
+	"github.com/yhw5231/fluxgate/internal/traffic"
 )
 
 const (
@@ -52,6 +53,7 @@ const (
 type Config struct {
 	Address             string
 	DatabasePath        string
+	TrafficTimezone     string
 	ManagementToken     string
 	MaxRequestBodyBytes int64
 	RequestTimeout      time.Duration
@@ -120,6 +122,12 @@ func Load() (Config, error) {
 		cfg.DatabasePath = value
 	}
 	cfg.ManagementToken = strings.TrimSpace(os.Getenv("FLUXGATE_MANAGEMENT_TOKEN"))
+	if value := strings.TrimSpace(os.Getenv("FLUXGATE_TRAFFIC_TIMEZONE")); value != "" {
+		cfg.TrafficTimezone = value
+	}
+	if _, err := time.LoadLocation(cfg.TrafficTimezone); err != nil {
+		return Config{}, fmt.Errorf("FLUXGATE_TRAFFIC_TIMEZONE must be an IANA timezone: %w", err)
+	}
 
 	var err error
 	if cfg.MaxRequestBodyBytes, err = int64Env("FLUXGATE_MAX_BODY_BYTES", cfg.MaxRequestBodyBytes, true); err != nil {
@@ -263,10 +271,11 @@ func Load() (Config, error) {
 // Default returns bounded settings suitable for production startup. WriteTimeout
 // is intentionally zero so long-lived server-sent event responses are not cut off.
 func Default() Config {
-	traffic := policy.Default()
+	defaults := policy.Default()
 	return Config{
 		Address:               defaultAddress,
 		DatabasePath:          defaultDatabasePath,
+		TrafficTimezone:       traffic.DefaultTimezone,
 		MaxRequestBodyBytes:   defaultMaxRequestBodyBytes,
 		RequestTimeout:        defaultRequestTimeout,
 		StreamIdleTimeout:     defaultStreamIdleTimeout,
@@ -281,12 +290,12 @@ func Default() Config {
 		WriteTimeout:          defaultWriteTimeout,
 		IdleTimeout:           defaultIdleTimeout,
 		ShutdownTimeout:       defaultShutdownTimeout,
-		Retry:                 traffic.Retry,
-		Failover:              traffic.Failover,
-		Breaker:               traffic.Breaker,
-		RequestLog:            traffic.RequestLog,
-		Usage:                 traffic.Usage,
-		Probe:                 traffic.Probe,
+		Retry:                 defaults.Retry,
+		Failover:              defaults.Failover,
+		Breaker:               defaults.Breaker,
+		RequestLog:            defaults.RequestLog,
+		Usage:                 defaults.Usage,
+		Probe:                 defaults.Probe,
 		ProbeTimeout:          defaultProbeTimeout,
 		IntegrityCheck:        defaultIntegrityCheck,
 	}

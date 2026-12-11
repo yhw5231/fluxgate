@@ -749,6 +749,7 @@ Management endpoints:
 - `DELETE /management/requests`
 - `GET /management/usage`
 - `DELETE /management/usage`
+- `GET /management/traffic`
 - `GET /management/probes`
 - `POST /management/probes/run`
 - `DELETE /management/probes`
@@ -1046,6 +1047,31 @@ are.
 The usage log is on by default and keeps the newest 100000 records; see
 `FLUXGATE_USAGE_LOG_ENABLED` and `FLUXGATE_USAGE_LOG_KEEP`, or the 用量统计 section of
 设置 → 运行策略 in the console.
+
+### Traffic statistics
+
+The console's 监控 → 流量 page reports natural-day, Monday-to-Sunday week, and calendar-month
+totals, with the current period and the preceding 13 periods. `GET /management/traffic`
+accepts `period=day|week|month`, `date=YYYY-MM-DD` (the period containing that date),
+and `count=1..366` (the number of periods to return; defaults to 14). The response
+includes inbound, outbound, and combined bytes, plus the client-side and upstream-side
+read/write breakdowns and the statistics timezone.
+
+Traffic counts bytes actually read from and written to the gateway's TCP connections,
+including HTTP headers, TLS and proxy negotiation, retries, rejected requests, probes,
+health checks, and streamed or media responses. Inbound is bytes received from clients
+plus bytes returned by upstreams; outbound is bytes sent to clients plus bytes sent to
+upstreams. This counts the gateway's two connection legs, so forwarded content usually
+appears once on each leg. IP/TCP headers and retransmissions are not included.
+
+`FLUXGATE_TRAFFIC_TIMEZONE` sets the calendar used to group totals. It defaults to
+`Asia/Shanghai`; weeks begin on Monday. The selected timezone is stored with the traffic
+history and must remain the same while that history is kept, so changing it on an existing
+database requires preserving the recorded value. Totals are written every five seconds
+and flushed on normal shutdown; an abrupt stop may lose bytes not yet flushed. History
+starts when this feature is first enabled and is retained independently of request and
+token usage logs. The gateway stores it in `gateway_traffic_daily` with its timezone and
+start time in `gateway_traffic_metadata`.
 
 ### Account probes
 
@@ -1586,6 +1612,7 @@ models and minus models with no channel the key may use.
 
 - `FLUXGATE_ADDRESS`: HTTP listen address. Default: `:8081`.
 - `FLUXGATE_DATABASE_PATH`: Existing upstream SQLite database path. Default: `../data/hub.db`.
+- `FLUXGATE_TRAFFIC_TIMEZONE`: IANA timezone for traffic calendar buckets. Default: `Asia/Shanghai`. The timezone is recorded with traffic history and cannot be changed without changing the meaning of existing totals.
 - `FLUXGATE_MANAGEMENT_TOKEN`: Optional bearer token accepted by the management endpoints alongside a console session. Empty by default; console sign-in does not use it.
 - `FLUXGATE_ADMIN_PASSWORD`: Initial password for the console administrator account. Empty by default, which makes the gateway create `admin` / `admin` and require a change at first sign-in. The container entrypoint passes it to `admin create` on first start. Ignored once the account exists.
 - `FLUXGATE_ADMIN_USERNAME`: Username for the console administrator account. Default: `admin`.
