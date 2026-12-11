@@ -21,11 +21,14 @@ func TestPolicyUpdateStoresReportsAndClearsValues(t *testing.T) {
 
 	response := callManagement(server, http.MethodPut, "/management/policy", "management-secret", map[string]any{
 		"settings": map[string]any{
-			policy.KeyRetryMaxAttempts:           4,
-			policy.KeyRetryMaxAttemptsPerChannel: 2,
-			policy.KeyBreakerBaseCooldownSeconds: 120,
-			policy.KeyFailoverCrossUpstream:      false,
-			policy.KeyRequestTimeout:             120,
+			policy.KeyRetryMaxAttempts:            4,
+			policy.KeyRetryMaxAttemptsPerChannel:  2,
+			policy.KeyBreakerBaseCooldownSeconds:  120,
+			policy.KeyFailoverCrossUpstream:       false,
+			policy.KeyRequestTimeout:              120,
+			policy.KeyTrafficMonthlyInboundBytes:  1048576,
+			policy.KeyTrafficMonthlyOutboundBytes: 2097152,
+			policy.KeyTrafficMonthlyTotalBytes:    3145728,
 		},
 	})
 	if response.status != http.StatusOK {
@@ -36,7 +39,7 @@ func TestPolicyUpdateStoresReportsAndClearsValues(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadSettings() error = %v", err)
 	}
-	if stored[policy.KeyRetryMaxAttempts] != "4" || stored[policy.KeyBreakerBaseCooldownSeconds] != "120" || stored[policy.KeyRequestTimeout] != "120" {
+	if stored[policy.KeyRetryMaxAttempts] != "4" || stored[policy.KeyBreakerBaseCooldownSeconds] != "120" || stored[policy.KeyRequestTimeout] != "120" || stored[policy.KeyTrafficMonthlyInboundBytes] != "1048576" || stored[policy.KeyTrafficMonthlyOutboundBytes] != "2097152" || stored[policy.KeyTrafficMonthlyTotalBytes] != "3145728" {
 		t.Errorf("stored settings = %v, want the submitted values", stored)
 	}
 
@@ -49,6 +52,9 @@ func TestPolicyUpdateStoresReportsAndClearsValues(t *testing.T) {
 	}
 	if value, ok := applied[policy.KeyRequestTimeout].(float64); !ok || value != 120 {
 		t.Errorf("policy.request.timeout_seconds = %v, want 120", applied[policy.KeyRequestTimeout])
+	}
+	if applied[policy.KeyTrafficMonthlyInboundBytes] != float64(1048576) || applied[policy.KeyTrafficMonthlyOutboundBytes] != float64(2097152) || applied[policy.KeyTrafficMonthlyTotalBytes] != float64(3145728) {
+		t.Errorf("monthly traffic limits = %v/%v/%v", applied[policy.KeyTrafficMonthlyInboundBytes], applied[policy.KeyTrafficMonthlyOutboundBytes], applied[policy.KeyTrafficMonthlyTotalBytes])
 	}
 
 	fields, ok := response.body["configuration"].(map[string]any)["policy_fields"].([]any)

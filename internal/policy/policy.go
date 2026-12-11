@@ -47,8 +47,11 @@ const (
 	KeyRequestLogEnabled = "gateway.request_log.enabled"
 	KeyRequestLogKeep    = "gateway.request_log.keep"
 
-	KeyUsageEnabled = "gateway.usage.enabled"
-	KeyUsageKeep    = "gateway.usage.keep"
+	KeyUsageEnabled                = "gateway.usage.enabled"
+	KeyUsageKeep                   = "gateway.usage.keep"
+	KeyTrafficMonthlyInboundBytes  = "gateway.traffic_limit.monthly_inbound_bytes"
+	KeyTrafficMonthlyOutboundBytes = "gateway.traffic_limit.monthly_outbound_bytes"
+	KeyTrafficMonthlyTotalBytes    = "gateway.traffic_limit.monthly_total_bytes"
 
 	KeyProbeStartup     = "gateway.probe.startup"
 	KeyProbeIdleSeconds = "gateway.probe.idle_seconds"
@@ -64,6 +67,7 @@ const (
 	maxProbeIdleSeconds          = int64(7 * 24 * 60 * 60)
 	maxProbeKeep                 = int64(100000)
 	maxProbeConcurrency          = int64(64)
+	maxTrafficLimitBytes         = int64(1<<53 - 1)
 	maxRequestTimeoutSeconds     = 3600.0
 )
 
@@ -81,13 +85,14 @@ const (
 
 // Sections group the fields the way the console presents them.
 const (
-	SectionRequest    = "request"
-	SectionFailover   = "failover"
-	SectionRetry      = "retry"
-	SectionBreaker    = "breaker"
-	SectionRequestLog = "request_log"
-	SectionUsage      = "usage"
-	SectionProbe      = "probe"
+	SectionRequest      = "request"
+	SectionFailover     = "failover"
+	SectionRetry        = "retry"
+	SectionBreaker      = "breaker"
+	SectionRequestLog   = "request_log"
+	SectionUsage        = "usage"
+	SectionProbe        = "probe"
+	SectionTrafficLimit = "traffic_limit"
 )
 
 // Field describes one editable policy value.
@@ -132,6 +137,9 @@ func Fields() []Field {
 
 		{Key: KeyUsageEnabled, Section: SectionUsage, Kind: KindBool},
 		{Key: KeyUsageKeep, Section: SectionUsage, Kind: KindInt, Unit: "count", Min: number(1), Max: number(float64(maxUsageKeep))},
+		{Key: KeyTrafficMonthlyInboundBytes, Section: SectionTrafficLimit, Kind: KindInt, Unit: "bytes", Min: number(0), Max: number(float64(maxTrafficLimitBytes))},
+		{Key: KeyTrafficMonthlyOutboundBytes, Section: SectionTrafficLimit, Kind: KindInt, Unit: "bytes", Min: number(0), Max: number(float64(maxTrafficLimitBytes))},
+		{Key: KeyTrafficMonthlyTotalBytes, Section: SectionTrafficLimit, Kind: KindInt, Unit: "bytes", Min: number(0), Max: number(float64(maxTrafficLimitBytes))},
 
 		{Key: KeyProbeStartup, Section: SectionProbe, Kind: KindBool},
 		{Key: KeyProbeIdleSeconds, Section: SectionProbe, Kind: KindInt, Unit: "s", Min: number(0), Max: number(float64(maxProbeIdleSeconds))},
@@ -148,7 +156,16 @@ type Policy struct {
 	Breaker        breaker.Policy
 	RequestLog     RequestLogPolicy
 	Usage          UsagePolicy
+	TrafficLimit   TrafficLimitPolicy
 	Probe          ProbePolicy
+}
+
+// TrafficLimitPolicy pauses public proxy endpoints after the gateway transfers
+// more than an enabled monthly byte allowance. Zero disables that allowance.
+type TrafficLimitPolicy struct {
+	MonthlyInboundBytes  int64
+	MonthlyOutboundBytes int64
+	MonthlyTotalBytes    int64
 }
 
 // ProbePolicy says when the gateway checks that an upstream credential still
@@ -273,8 +290,11 @@ func (p Policy) Values() map[string]any {
 		KeyRequestLogEnabled: p.RequestLog.Enabled,
 		KeyRequestLogKeep:    int64(p.RequestLog.Keep),
 
-		KeyUsageEnabled: p.Usage.Enabled,
-		KeyUsageKeep:    int64(p.Usage.Keep),
+		KeyUsageEnabled:                p.Usage.Enabled,
+		KeyUsageKeep:                   int64(p.Usage.Keep),
+		KeyTrafficMonthlyInboundBytes:  p.TrafficLimit.MonthlyInboundBytes,
+		KeyTrafficMonthlyOutboundBytes: p.TrafficLimit.MonthlyOutboundBytes,
+		KeyTrafficMonthlyTotalBytes:    p.TrafficLimit.MonthlyTotalBytes,
 
 		KeyProbeStartup:     p.Probe.Startup,
 		KeyProbeIdleSeconds: int64(p.Probe.IdleSeconds),
@@ -411,6 +431,12 @@ func Validate(p Policy) error {
 		return ConstraintError{KeyRequestLogKeep, fmt.Sprintf("must be between 1 and %d", maxRequestLogKeep)}
 	case p.Usage.Keep < 1 || p.Usage.Keep > int(maxUsageKeep):
 		return ConstraintError{KeyUsageKeep, fmt.Sprintf("must be between 1 and %d", maxUsageKeep)}
+	case p.TrafficLimit.MonthlyInboundBytes < 0 || p.TrafficLimit.MonthlyInboundBytes > maxTrafficLimitBytes:
+		return ConstraintError{KeyTrafficMonthlyInboundBytes, fmt.Sprintf("must be between 0 and %d bytes", maxTrafficLimitBytes)}
+	case p.TrafficLimit.MonthlyOutboundBytes < 0 || p.TrafficLimit.MonthlyOutboundBytes > maxTrafficLimitBytes:
+		return ConstraintError{KeyTrafficMonthlyOutboundBytes, fmt.Sprintf("must be between 0 and %d bytes", maxTrafficLimitBytes)}
+	case p.TrafficLimit.MonthlyTotalBytes < 0 || p.TrafficLimit.MonthlyTotalBytes > maxTrafficLimitBytes:
+		return ConstraintError{KeyTrafficMonthlyTotalBytes, fmt.Sprintf("must be between 0 and %d bytes", maxTrafficLimitBytes)}
 	case p.Probe.IdleSeconds < 0 || int64(p.Probe.IdleSeconds) > maxProbeIdleSeconds:
 		return ConstraintError{KeyProbeIdleSeconds, fmt.Sprintf("must be between 0 and %d", maxProbeIdleSeconds)}
 	case p.Probe.Concurrency < 1 || int64(p.Probe.Concurrency) > maxProbeConcurrency:
@@ -652,6 +678,22 @@ func setValue(current Policy, key, text string) (Policy, error) {
 			return current, err
 		}
 		next.Usage.Keep = number
+	case KeyTrafficMonthlyInboundBytes, KeyTrafficMonthlyOutboundBytes, KeyTrafficMonthlyTotalBytes:
+		bytes, err := strconv.ParseInt(text, 10, 64)
+		if err != nil {
+			return current, err
+		}
+		if bytes < 0 || bytes > maxTrafficLimitBytes {
+			return current, fmt.Errorf("%s must be between 0 and %d bytes", key, maxTrafficLimitBytes)
+		}
+		switch key {
+		case KeyTrafficMonthlyInboundBytes:
+			next.TrafficLimit.MonthlyInboundBytes = bytes
+		case KeyTrafficMonthlyOutboundBytes:
+			next.TrafficLimit.MonthlyOutboundBytes = bytes
+		case KeyTrafficMonthlyTotalBytes:
+			next.TrafficLimit.MonthlyTotalBytes = bytes
+		}
 	case KeyProbeStartup:
 		flag, err := strconv.ParseBool(text)
 		if err != nil {

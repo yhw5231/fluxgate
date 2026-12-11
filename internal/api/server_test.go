@@ -15,7 +15,15 @@ import (
 	"github.com/yhw5231/fluxgate/internal/proxy"
 	"github.com/yhw5231/fluxgate/internal/router"
 	"github.com/yhw5231/fluxgate/internal/store"
+	"github.com/yhw5231/fluxgate/internal/traffic"
 )
+
+type limitedTrafficReader struct{ limited bool }
+
+func (l limitedTrafficReader) QueryTraffic(context.Context, traffic.Query) (traffic.Summary, error) {
+	return traffic.Summary{}, nil
+}
+func (l limitedTrafficReader) TrafficLimited() bool { return l.limited }
 
 func allowTestAuthentication() Authenticator {
 	return &fakeAuthenticator{
@@ -39,6 +47,25 @@ func TestHealthCheck(t *testing.T) {
 	}
 	if !strings.Contains(response.Body.String(), `"status":"ok"`) {
 		t.Fatalf("body = %s, want healthy status", response.Body.String())
+	}
+}
+
+func TestMonthlyTrafficLimitStopsPublicProxyButLeavesManagementAvailable(t *testing.T) {
+	server := &Server{Traffic: limitedTrafficReader{limited: true}}
+	handler := server.Handler()
+
+	proxyRequest := httptest.NewRequest(http.MethodGet, "/v1/models", nil)
+	proxyResponse := httptest.NewRecorder()
+	handler.ServeHTTP(proxyResponse, proxyRequest)
+	if proxyResponse.Code != http.StatusServiceUnavailable || !strings.Contains(proxyResponse.Body.String(), "traffic_limit_exceeded") {
+		t.Fatalf("proxy response = %d %s, want traffic limit 503", proxyResponse.Code, proxyResponse.Body.String())
+	}
+
+	managementRequest := httptest.NewRequest(http.MethodGet, "/management/session", nil)
+	managementResponse := httptest.NewRecorder()
+	handler.ServeHTTP(managementResponse, managementRequest)
+	if managementResponse.Code != http.StatusOK {
+		t.Fatalf("management response = %d %s, want 200 while limited", managementResponse.Code, managementResponse.Body.String())
 	}
 }
 

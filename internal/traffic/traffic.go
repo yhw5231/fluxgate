@@ -60,6 +60,13 @@ type Summary struct {
 	History   []Bucket  `json:"history"`
 }
 
+// Limits are monthly byte allowances. A zero allowance disables that dimension.
+type Limits struct {
+	InboundBytes  int64
+	OutboundBytes int64
+	TotalBytes    int64
+}
+
 // Query selects a calendar period and the preceding Count-1 periods. Until is
 // exclusive; weeks start on Monday. Calendar arithmetic also handles DST.
 type Query struct {
@@ -120,19 +127,75 @@ type Meter struct {
 	mu       sync.Mutex
 	pending  map[string]Counters
 	flushMu  sync.Mutex
+	month    string
+	monthly  Counters
+	limits   Limits
+	limited  bool
 }
 
 func NewMeter(store Store, location *time.Location) *Meter {
 	return &Meter{store: store, Location: location, now: time.Now, pending: make(map[string]Counters)}
 }
 
+// LoadCurrentMonth restores the persisted total used by the current calendar
+// month before the listener starts accepting public traffic.
+func (m *Meter) LoadCurrentMonth(ctx context.Context) error {
+	now := m.now().In(m.Location)
+	summary, err := m.store.QueryTraffic(ctx, Query{Period: "month", Date: now, Count: 1})
+	if err != nil {
+		return err
+	}
+	m.mu.Lock()
+	m.month = now.Format("2006-01")
+	m.monthly = summary.Current.Counters
+	m.recomputeLimitLocked()
+	m.mu.Unlock()
+	return nil
+}
+
+// SetLimits applies a new monthly allowance immediately.
+func (m *Meter) SetLimits(limits Limits) {
+	m.mu.Lock()
+	m.limits = limits
+	m.recomputeLimitLocked()
+	m.mu.Unlock()
+}
+
+// TrafficLimited reports whether public proxy service should be paused.
+func (m *Meter) TrafficLimited() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.refreshMonthLocked(m.now().In(m.Location))
+	return m.limited
+}
+
+func (m *Meter) refreshMonthLocked(now time.Time) {
+	month := now.Format("2006-01")
+	if m.month == "" {
+		m.month = month
+	} else if month != m.month {
+		m.month = month
+		m.monthly = Counters{}
+		m.limited = false
+	}
+}
+
+func (m *Meter) recomputeLimitLocked() {
+	totals := m.monthly.Totals()
+	m.limited = (m.limits.InboundBytes > 0 && totals.InboundBytes > m.limits.InboundBytes) ||
+		(m.limits.OutboundBytes > 0 && totals.OutboundBytes > m.limits.OutboundBytes) ||
+		(m.limits.TotalBytes > 0 && totals.TotalBytes > m.limits.TotalBytes)
+}
+
 func (m *Meter) record(client, inbound bool, count int) {
 	if count <= 0 {
 		return
 	}
-	day := m.now().In(m.Location).Format(time.DateOnly)
+	now := m.now().In(m.Location)
+	day := now.Format(time.DateOnly)
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.refreshMonthLocked(now)
 	counters := m.pending[day]
 	switch {
 	case client && inbound:
@@ -145,6 +208,17 @@ func (m *Meter) record(client, inbound bool, count int) {
 		counters.UpstreamOutboundBytes += int64(count)
 	}
 	m.pending[day] = counters
+	switch {
+	case client && inbound:
+		m.monthly.ClientInboundBytes += int64(count)
+	case client:
+		m.monthly.ClientOutboundBytes += int64(count)
+	case inbound:
+		m.monthly.UpstreamInboundBytes += int64(count)
+	default:
+		m.monthly.UpstreamOutboundBytes += int64(count)
+	}
+	m.recomputeLimitLocked()
 }
 
 func (m *Meter) Flush(ctx context.Context) error {

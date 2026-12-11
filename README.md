@@ -1073,6 +1073,15 @@ starts when this feature is first enabled and is retained independently of reque
 token usage logs. The gateway stores it in `gateway_traffic_daily` with its timezone and
 start time in `gateway_traffic_metadata`.
 
+Monthly traffic limits are configured in 设置 → 运行策略 → 流量限制. Each value is a
+byte count; `0` disables that limit. When the current natural month's inbound, outbound,
+or combined total exceeds its configured limit, new public `/v1` proxy requests
+(including video job follow-ups and model listing) receive HTTP 503 with
+`traffic_limit_exceeded`. Management APIs, the console, health endpoints, and traffic
+history remain available so an operator can raise or clear the limit. The current month
+is measured in `FLUXGATE_TRAFFIC_TIMEZONE` and resets automatically at the next month.
+Requests already in progress when the limit is crossed may finish.
+
 ### Account probes
 
 A key can stop working between two requests: a quota expires, an account is
@@ -1740,6 +1749,9 @@ back; restoring a section's defaults does that for every value in it.
 | `gateway.request_log.keep` | How many records the log holds, newest kept. |
 | `gateway.usage.enabled` | Whether the gateway records what each answer cost in tokens. |
 | `gateway.usage.keep` | How many usage records the log holds, newest kept. |
+| `gateway.traffic_limit.monthly_inbound_bytes` | Monthly inbound byte limit; `0` disables it. |
+| `gateway.traffic_limit.monthly_outbound_bytes` | Monthly outbound byte limit; `0` disables it. |
+| `gateway.traffic_limit.monthly_total_bytes` | Monthly combined byte limit; `0` disables it. |
 | `gateway.probe.startup` | Whether the account probe sweeps every line once after a restart. |
 | `gateway.probe.idle_seconds` | How long a line may carry no traffic before it is probed; `0` switches idle probing off. |
 | `gateway.probe.concurrency` | How many probes may be in flight at once. |

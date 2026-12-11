@@ -224,3 +224,32 @@ func TestApplyRejectsAnUnknownKey(t *testing.T) {
 		t.Error("Apply() accepted an unknown setting")
 	}
 }
+
+func TestMonthlyTrafficLimitsApplyRoundTripAndCanBeCleared(t *testing.T) {
+	base := Default()
+	updated, text, err := Apply(base, KeyTrafficMonthlyInboundBytes, int64(1048576))
+	if err != nil || text != "1048576" || updated.TrafficLimit.MonthlyInboundBytes != 1048576 {
+		t.Fatalf("Apply() = %+v, %q, %v", updated.TrafficLimit, text, err)
+	}
+	settings := map[string]string{
+		KeyTrafficMonthlyInboundBytes:  "1048576",
+		KeyTrafficMonthlyOutboundBytes: "2097152",
+		KeyTrafficMonthlyTotalBytes:    "3145728",
+	}
+	loaded, warnings := FromSettings(settings, base)
+	if len(warnings) != 0 || loaded.TrafficLimit != (TrafficLimitPolicy{MonthlyInboundBytes: 1048576, MonthlyOutboundBytes: 2097152, MonthlyTotalBytes: 3145728}) {
+		t.Fatalf("FromSettings() = %+v, warnings %v", loaded.TrafficLimit, warnings)
+	}
+	cleared, text, err := Apply(updated, KeyTrafficMonthlyInboundBytes, nil)
+	if err != nil || text != "" || cleared.TrafficLimit.MonthlyInboundBytes != updated.TrafficLimit.MonthlyInboundBytes {
+		t.Fatalf("clearing limit = %+v, %q, %v", cleared.TrafficLimit, text, err)
+	}
+	invalid := base
+	invalid.TrafficLimit.MonthlyTotalBytes = -1
+	if err := Validate(invalid); err == nil {
+		t.Fatal("Validate() accepted a negative traffic limit")
+	}
+	if _, _, err := Apply(base, KeyTrafficMonthlyOutboundBytes, int64(-1)); err == nil {
+		t.Fatal("Apply() accepted a negative traffic limit")
+	}
+}

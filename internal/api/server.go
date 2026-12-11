@@ -261,23 +261,36 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /management/pools/test", s.handlePoolTest)
 	// Clearing a recorded circuit, which is the manual half of breaker recovery.
 	mux.HandleFunc("POST /management/breakers/reset", s.handleBreakerReset)
-	mux.HandleFunc("GET /v1/models", s.handleModels)
+	mux.HandleFunc("GET /v1/models", s.publicProxy(s.handleModels))
 	// The OpenAI-compatible proxy surface. Each endpoint is registered from its own
 	// description, so how long an upstream may take to answer and whether the answer
 	// creates work the gateway has to remember are stated once, beside the route.
 	for _, endpoint := range proxyEndpoints {
-		mux.HandleFunc(endpoint.method+" "+endpoint.path, s.handleProxy(endpoint))
+		mux.HandleFunc(endpoint.method+" "+endpoint.path, s.publicProxy(s.handleProxy(endpoint)))
 	}
 	// Following up on work an upstream is still doing. These name no model, so they
 	// are routed by the record the gateway kept when the work was created.
-	mux.HandleFunc("GET /v1/videos/{id}", s.handleVideoJob)
-	mux.HandleFunc("GET /v1/videos/{id}/content", s.handleVideoJobContent)
-	mux.HandleFunc("DELETE /v1/videos/{id}", s.handleVideoJobDelete)
+	mux.HandleFunc("GET /v1/videos/{id}", s.publicProxy(s.handleVideoJob))
+	mux.HandleFunc("GET /v1/videos/{id}/content", s.publicProxy(s.handleVideoJobContent))
+	mux.HandleFunc("DELETE /v1/videos/{id}", s.publicProxy(s.handleVideoJobDelete))
 	// Anything else that a browser navigated to is a visitor looking for the
 	// console, so unknown pages redirect to it. The API namespaces keep their
 	// 404s: a mistyped endpoint must not answer with a login page.
 	mux.HandleFunc("GET /{path...}", handleConsoleRedirect)
 	return s.loggingMiddleware(mux)
+}
+
+// publicProxy pauses only the external proxy surface when a monthly traffic
+// allowance is exhausted. Management, health, and console routes remain alive
+// so an operator can raise or clear the allowance.
+func (s *Server) publicProxy(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if limiter, ok := s.Traffic.(interface{ TrafficLimited() bool }); ok && limiter.TrafficLimited() {
+			writeError(w, http.StatusServiceUnavailable, "traffic_limit_exceeded", "monthly traffic limit exceeded; public proxy service is paused")
+			return
+		}
+		next(w, r)
+	}
 }
 
 // apiNamespaces are the path prefixes that belong to the API surface. A request

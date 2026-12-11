@@ -127,6 +127,9 @@ func run(parent context.Context, logger *slog.Logger) error {
 		return err
 	}
 	trafficMeter := traffic.NewMeter(persistentStore, trafficLocation)
+	if err := trafficMeter.LoadCurrentMonth(parent); err != nil {
+		return err
+	}
 	// Keep writes off the socket path; queries flush first for a live view.
 	stopTraffic := make(chan struct{})
 	trafficDone := make(chan struct{})
@@ -310,6 +313,11 @@ func run(parent context.Context, logger *slog.Logger) error {
 	engine.SetPolicy(proxy.DispatchPolicy{Retry: runtime.Retry, Failover: runtime.Failover})
 	circuitBreaker.SetPolicy(runtime.Breaker)
 	applyProbeSettings(runtime)
+	trafficMeter.SetLimits(traffic.Limits{
+		InboundBytes:  runtime.TrafficLimit.MonthlyInboundBytes,
+		OutboundBytes: runtime.TrafficLimit.MonthlyOutboundBytes,
+		TotalBytes:    runtime.TrafficLimit.MonthlyTotalBytes,
+	})
 
 	gatewayAPI := &api.Server{
 		Engine:              engine,
@@ -357,6 +365,11 @@ func run(parent context.Context, logger *slog.Logger) error {
 		engine.SetPolicy(proxy.DispatchPolicy{Retry: applied.Retry, Failover: applied.Failover})
 		circuitBreaker.SetPolicy(applied.Breaker)
 		applyProbeSettings(applied)
+		trafficMeter.SetLimits(traffic.Limits{
+			InboundBytes:  applied.TrafficLimit.MonthlyInboundBytes,
+			OutboundBytes: applied.TrafficLimit.MonthlyOutboundBytes,
+			TotalBytes:    applied.TrafficLimit.MonthlyTotalBytes,
+		})
 	}
 	gatewayAPI.Ready.Store(true)
 	// The schedule starts with the gateway: its startup sweep is what says which

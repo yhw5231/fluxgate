@@ -49,8 +49,9 @@ func TestCalendarBuckets(t *testing.T) {
 }
 
 type memoryStore struct {
-	days map[string]Counters
-	add  func([]Daily) error
+	days    map[string]Counters
+	summary Summary
+	add     func([]Daily) error
 }
 
 func (s *memoryStore) AddTraffic(_ context.Context, days []Daily) error {
@@ -67,7 +68,7 @@ func (s *memoryStore) AddTraffic(_ context.Context, days []Daily) error {
 	return nil
 }
 
-func (*memoryStore) QueryTraffic(context.Context, Query) (Summary, error) { return Summary{}, nil }
+func (s *memoryStore) QueryTraffic(context.Context, Query) (Summary, error) { return s.summary, nil }
 
 type partialConn struct{ net.Conn }
 
@@ -152,5 +153,72 @@ func TestConcurrentCountingAndFlushing(t *testing.T) {
 	}
 	if got := store.days["2026-12-11"].UpstreamOutboundBytes; got != 12000 {
 		t.Fatalf("bytes = %d, want 12000", got)
+	}
+}
+
+func TestMonthlyTrafficLimitsIncludePendingBytesAndResetAtMonthBoundary(t *testing.T) {
+	store := &memoryStore{days: make(map[string]Counters)}
+	meter := NewMeter(store, time.UTC)
+	now := time.Date(2026, 12, 31, 23, 59, 0, 0, time.UTC)
+	meter.now = func() time.Time { return now }
+	meter.SetLimits(Limits{InboundBytes: 10, OutboundBytes: 20, TotalBytes: 25})
+	meter.record(true, true, 6)
+	meter.record(false, true, 4)
+	if meter.TrafficLimited() {
+		t.Fatal("limit should be exceeded, not reached, before service pauses")
+	}
+	meter.record(false, true, 1)
+	if !meter.TrafficLimited() {
+		t.Fatal("inbound monthly limit should include client and upstream reads")
+	}
+	now = now.Add(2 * time.Minute)
+	if meter.TrafficLimited() {
+		t.Fatal("monthly limit should reset at the calendar boundary")
+	}
+	meter.record(true, false, 21)
+	if !meter.TrafficLimited() {
+		t.Fatal("outbound monthly limit should include pending writes")
+	}
+}
+
+func TestLoadCurrentMonthRestoresPersistedUsageBeforeServing(t *testing.T) {
+	store := &memoryStore{days: make(map[string]Counters)}
+	store.summary.Current.Counters = Counters{ClientInboundBytes: 7, UpstreamOutboundBytes: 8}
+	meter := NewMeter(store, time.UTC)
+	meter.now = func() time.Time { return time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC) }
+	if err := meter.LoadCurrentMonth(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	meter.SetLimits(Limits{InboundBytes: 6})
+	if !meter.TrafficLimited() {
+		t.Fatal("persisted monthly usage must trigger the limit after restart")
+	}
+}
+
+func TestEachMonthlyLimitDimensionTriggersOnlyAfterItIsExceeded(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		limits Limits
+		reads  []int
+		writes []int
+	}{
+		{name: "inbound", limits: Limits{InboundBytes: 10}, reads: []int{11}},
+		{name: "outbound", limits: Limits{OutboundBytes: 10}, writes: []int{11}},
+		{name: "total", limits: Limits{TotalBytes: 10}, reads: []int{6}, writes: []int{5}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			meter := NewMeter(&memoryStore{days: make(map[string]Counters)}, time.UTC)
+			meter.now = func() time.Time { return time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC) }
+			meter.SetLimits(tc.limits)
+			for _, count := range tc.reads {
+				meter.record(false, true, count)
+			}
+			for _, count := range tc.writes {
+				meter.record(false, false, count)
+			}
+			if !meter.TrafficLimited() {
+				t.Fatalf("%s limit did not trigger: limits %+v", tc.name, tc.limits)
+			}
+		})
 	}
 }
