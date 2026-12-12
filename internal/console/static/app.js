@@ -3072,7 +3072,7 @@
     els.trafficStats.forEach(function (node) {
       var value = summary ? summary.current[node.getAttribute('data-traffic-stat')] : null;
       node.textContent = summary ? formatBytes(value) : '—';
-      node.title = summary ? formatTokens(value) + ' 字节' : '';
+      node.title = summary ? formatCount(value) + ' 字节' : '';
     });
     if (!summary) {
       els.trafficMeta.textContent = state.traffic.error || '正在读取';
@@ -3089,7 +3089,7 @@
       cell(row, trafficPeriodLabel(bucket, summary.period), 'mono');
       fields.forEach(function (field) {
         var label = element('span', '', formatBytes(bucket[field]));
-        label.title = formatTokens(bucket[field]) + ' 字节';
+        label.title = formatCount(bucket[field]) + ' 字节';
         cell(row, label, 'num');
       });
       els.trafficBody.appendChild(row);
@@ -3106,12 +3106,26 @@
     state.usage.error = result ? errorMessage(result.body, '读取用量统计失败。') : '读取用量统计失败。';
   }
 
-  /* formatTokens renders a token count with thousands separators, because the
-   * numbers an operator compares are routinely six figures. */
-  function formatTokens(value) {
+  function formatCount(value) {
     var count = number(value);
     if (!isFinite(count)) { return '—'; }
     return count.toLocaleString('zh-CN');
+  }
+
+  /* Token totals use decimal units and one fractional digit to stay readable. */
+  function formatTokens(value) {
+    var count = number(value);
+    if (!isFinite(count)) { return '—'; }
+    if (Math.abs(count) < 1000) { return formatCount(count); }
+    var units = ['K', 'M', 'B'];
+    var index = -1;
+    do { count /= 1000; index++; } while (Math.abs(count) >= 1000 && index < units.length - 1);
+    // Promote values that round up to the next unit, such as 999,950 -> 1.0M.
+    if (Math.abs(Number(count.toFixed(1))) >= 1000 && index < units.length - 1) {
+      count /= 1000;
+      index++;
+    }
+    return count.toFixed(1) + units[index];
   }
 
   function usageRetentionText(summary) {
@@ -3120,9 +3134,9 @@
     if (retention.enabled === false) {
       return '用量记录已关闭（设置 → 运行策略）';
     }
-    var parts = ['保留最近 ' + formatTokens(retention.keep) + ' 条'];
+    var parts = ['保留最近 ' + formatCount(retention.keep) + ' 条'];
     if (retention.count) {
-      parts.push('现有 ' + formatTokens(retention.count) + ' 条');
+      parts.push('现有 ' + formatCount(retention.count) + ' 条');
     }
     if (retention.oldest) {
       parts.push('最早 ' + formatTimestamp(retention.oldest));
@@ -3165,7 +3179,7 @@
     rows.forEach(function (entry) {
       var row = document.createElement('tr');
       cell(row, entry.name && entry.name !== 'unknown' ? element('span', 'mono', String(entry.name)) : element('span', 'cell-muted', '未知'));
-      cell(row, formatTokens(entry.requests), 'num');
+      cell(row, formatCount(entry.requests), 'num');
       cell(row, formatTokens(entry.prompt_tokens), 'num');
       cell(row, formatTokens(entry.completion_tokens), 'num');
       cell(row, formatTokens(entry.total_tokens), 'num');
@@ -3203,10 +3217,10 @@
 
     var requests = number(summary.requests);
     var measured = number(summary.reported);
-    els.usageMeta.textContent = '共 ' + formatTokens(requests) + ' 个请求 · 已计量 ' + formatTokens(measured) + ' 个';
+    els.usageMeta.textContent = '共 ' + formatCount(requests) + ' 个请求 · 已计量 ' + formatCount(measured) + ' 个';
     els.usageRetention.textContent = usageRetentionText(summary);
-    setUsageStat('requests', formatTokens(requests),
-      '成功 ' + formatTokens(summary.succeeded) + ' / 失败 ' + formatTokens(summary.failed));
+    setUsageStat('requests', formatCount(requests),
+      '成功 ' + formatCount(summary.succeeded) + ' / 失败 ' + formatCount(summary.failed));
     setUsageStat('prompt', formatTokens(summary.prompt_tokens), 'prompt');
     setUsageStat('completion', formatTokens(summary.completion_tokens), 'completion');
     setUsageStat('total', formatTokens(summary.total_tokens), '输入 + 输出');
@@ -3386,10 +3400,10 @@
     var runs = state.probes.runs;
     els.probesMeta.textContent = state.probes.total === 0
       ? '暂无记录'
-      : '共 ' + formatTokens(state.probes.total) + ' 条';
+      : '共 ' + formatCount(state.probes.total) + ' 条';
     els.probesSchedule.textContent = probeScheduleText(state.probes.policy);
     els.probesRetention.textContent = state.probes.retention
-      ? '保留最近 ' + formatTokens(state.probes.retention.keep) + ' 条'
+      ? '保留最近 ' + formatCount(state.probes.retention.keep) + ' 条'
       : '';
     renderProbeTargets();
 
