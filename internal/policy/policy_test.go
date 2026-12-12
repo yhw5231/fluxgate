@@ -55,6 +55,7 @@ func TestFromSettingsReadsBackEveryValue(t *testing.T) {
 		KeyBreakerCooldownMultiplier:  "1.5",
 		KeyRequestLogEnabled:          "false",
 		KeyRequestLogKeep:             "250",
+		KeyProbeEnabled:               "false",
 	}
 	applied, warnings := FromSettings(stored, Default())
 	if len(warnings) != 0 {
@@ -84,6 +85,9 @@ func TestFromSettingsReadsBackEveryValue(t *testing.T) {
 	}
 	if applied.RequestLog.Enabled || applied.RequestLog.Keep != 250 {
 		t.Errorf("request log = %+v, want the stored values", applied.RequestLog)
+	}
+	if applied.Probe.Enabled || !applied.Probe.Startup || applied.Probe.IdleSeconds == 0 {
+		t.Errorf("probe = %+v, want master switch off while retaining trigger settings", applied.Probe)
 	}
 
 	// A hand-edited row that cannot be read is reported and skipped rather than

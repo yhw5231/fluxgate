@@ -63,7 +63,7 @@ func TestDefaultProductionSettings(t *testing.T) {
 	}
 	// Probing is on by default too: a restart is when nobody knows which
 	// credentials still work, so the sweep runs and the bounds are finite.
-	if !cfg.Probe.Startup || cfg.Probe.IdleSeconds <= 0 || cfg.Probe.Concurrency <= 0 || cfg.Probe.Keep <= 0 {
+	if !cfg.Probe.Enabled || !cfg.Probe.Startup || cfg.Probe.IdleSeconds <= 0 || cfg.Probe.Concurrency <= 0 || cfg.Probe.Keep <= 0 {
 		t.Fatalf("unexpected probe defaults: %#v", cfg.Probe)
 	}
 	if cfg.ProbeTimeout <= 0 {
@@ -175,6 +175,7 @@ func TestUsagePolicyFollowsTheEnvironment(t *testing.T) {
 // The probe schedule is configured from the environment and carried into the
 // runtime policy, so a gateway started without a console write still probes.
 func TestProbePolicyFollowsTheEnvironment(t *testing.T) {
+	t.Setenv("FLUXGATE_PROBE_ENABLED", "false")
 	t.Setenv("FLUXGATE_PROBE_STARTUP", "false")
 	t.Setenv("FLUXGATE_PROBE_IDLE", "900")
 	t.Setenv("FLUXGATE_PROBE_CONCURRENCY", "6")
@@ -184,7 +185,7 @@ func TestProbePolicyFollowsTheEnvironment(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load() error = %v", err)
 	}
-	if cfg.Probe.Startup || cfg.Probe.IdleSeconds != 900 || cfg.Probe.Concurrency != 6 || cfg.Probe.Keep != 50 {
+	if cfg.Probe.Enabled || cfg.Probe.Startup || cfg.Probe.IdleSeconds != 900 || cfg.Probe.Concurrency != 6 || cfg.Probe.Keep != 50 {
 		t.Fatalf("cfg.Probe = %#v, want the environment overrides", cfg.Probe)
 	}
 	if cfg.ProbeTimeout != 20*time.Second {

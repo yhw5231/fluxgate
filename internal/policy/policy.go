@@ -53,6 +53,7 @@ const (
 	KeyTrafficMonthlyOutboundBytes = "gateway.traffic_limit.monthly_outbound_bytes"
 	KeyTrafficMonthlyTotalBytes    = "gateway.traffic_limit.monthly_total_bytes"
 
+	KeyProbeEnabled     = "gateway.probe.enabled"
 	KeyProbeStartup     = "gateway.probe.startup"
 	KeyProbeIdleSeconds = "gateway.probe.idle_seconds"
 	KeyProbeConcurrency = "gateway.probe.concurrency"
@@ -141,6 +142,7 @@ func Fields() []Field {
 		{Key: KeyTrafficMonthlyOutboundBytes, Section: SectionTrafficLimit, Kind: KindInt, Unit: "bytes", Min: number(0), Max: number(float64(maxTrafficLimitBytes))},
 		{Key: KeyTrafficMonthlyTotalBytes, Section: SectionTrafficLimit, Kind: KindInt, Unit: "bytes", Min: number(0), Max: number(float64(maxTrafficLimitBytes))},
 
+		{Key: KeyProbeEnabled, Section: SectionProbe, Kind: KindBool},
 		{Key: KeyProbeStartup, Section: SectionProbe, Kind: KindBool},
 		{Key: KeyProbeIdleSeconds, Section: SectionProbe, Kind: KindInt, Unit: "s", Min: number(0), Max: number(float64(maxProbeIdleSeconds))},
 		{Key: KeyProbeConcurrency, Section: SectionProbe, Kind: KindInt, Unit: "count", Min: number(1), Max: number(float64(maxProbeConcurrency))},
@@ -171,9 +173,12 @@ type TrafficLimitPolicy struct {
 // ProbePolicy says when the gateway checks that an upstream credential still
 // works, and bounds what those checks cost: a startup sweep, an idle check of a
 // line that has carried no traffic, and a check of a line that has just come back
-// from a cooldown. With Startup false and IdleSeconds zero, all automatic checks
-// are disabled, including the check after a cooldown. Manual checks still run.
+// from a cooldown. Enabled gates every automatic trigger. With Startup false and
+// IdleSeconds zero, automatic checks also stay off for existing configurations.
+// Manual checks still run.
 type ProbePolicy struct {
+	// Enabled controls all automatic probes, including cooldown recovery.
+	Enabled bool
 	// Startup probes every eligible line once after the gateway starts.
 	Startup bool
 	// IdleSeconds is how long a line may carry no traffic before it is probed.
@@ -234,6 +239,7 @@ func Default() Policy {
 		RequestLog: RequestLogPolicy{Enabled: defaultRequestLogEnabled, Keep: defaultRequestLogKeep},
 		Usage:      UsagePolicy{Enabled: defaultUsageEnabled, Keep: defaultUsageKeep},
 		Probe: ProbePolicy{
+			Enabled:     true,
 			Startup:     defaultProbeStartup,
 			IdleSeconds: defaultProbeIdleSeconds,
 			Concurrency: defaultProbeConcurrency,
@@ -296,6 +302,7 @@ func (p Policy) Values() map[string]any {
 		KeyTrafficMonthlyOutboundBytes: p.TrafficLimit.MonthlyOutboundBytes,
 		KeyTrafficMonthlyTotalBytes:    p.TrafficLimit.MonthlyTotalBytes,
 
+		KeyProbeEnabled:     p.Probe.Enabled,
 		KeyProbeStartup:     p.Probe.Startup,
 		KeyProbeIdleSeconds: int64(p.Probe.IdleSeconds),
 		KeyProbeConcurrency: int64(p.Probe.Concurrency),
@@ -694,12 +701,16 @@ func setValue(current Policy, key, text string) (Policy, error) {
 		case KeyTrafficMonthlyTotalBytes:
 			next.TrafficLimit.MonthlyTotalBytes = bytes
 		}
-	case KeyProbeStartup:
+	case KeyProbeEnabled, KeyProbeStartup:
 		flag, err := strconv.ParseBool(text)
 		if err != nil {
 			return current, err
 		}
-		next.Probe.Startup = flag
+		if key == KeyProbeEnabled {
+			next.Probe.Enabled = flag
+		} else {
+			next.Probe.Startup = flag
+		}
 	case KeyProbeIdleSeconds, KeyProbeConcurrency, KeyProbeKeep:
 		number, err := strconv.Atoi(text)
 		if err != nil {

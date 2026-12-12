@@ -277,6 +277,7 @@ func run(parent context.Context, logger *slog.Logger) error {
 	// change applies to the next scan.
 	applyProbeSettings := func(applied policy.Policy) {
 		probeService.SetSettings(probe.Settings{
+			Enabled:     applied.Probe.Enabled,
 			Startup:     applied.Probe.Startup,
 			Idle:        time.Duration(applied.Probe.IdleSeconds) * time.Second,
 			Concurrency: applied.Probe.Concurrency,

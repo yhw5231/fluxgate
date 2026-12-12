@@ -76,7 +76,7 @@ function loadConsole() {
   const marker = /  if \(document\.readyState === 'loading'\)/;
   assert.match(original, marker, 'bootstrap marker must be unique and present');
   const instrumented = original.replace(marker, `globalThis.consoleUnderTest={state,els,FIELDS,CHOICE_LABELS,RESOURCES,breakerLineCell,breakerResetTarget,
-    runProbeSweep,probeUpstreamNow,probeChannelNow,resetLines,lineDetailRow,LINE_LEADING_MODEL,actionCell,buildField,createKeysField,createModelPicker,upstreamAPILabel,
+    runProbeSweep,probeUpstreamNow,probeChannelNow,probeScheduleText,probeBadge,resetLines,lineDetailRow,LINE_LEADING_MODEL,actionCell,buildField,createKeysField,createModelPicker,upstreamAPILabel,
     openUpstreamHelp,closeUpstreamHelp,upstreamHelpKeydown,renderUpstreamHelp,renderBreakers,
     duplicateUpstream,copyUpstream,nextCopyName,openConfirm,closeConfirm,runConfirm,
     bindRequestPager,renderRequestPager,requestPages,requestsQuery,goToRequestPage,applyRequestLog,requestStatusBadge,
@@ -650,6 +650,12 @@ async function testUpstreamDuplicate() {
 
 (async () => {
   const { ui } = loadConsole();
+  assert.match(ui.probeScheduleText({enabled: false, startup: true, idle_seconds: 60, concurrency: 4}), /自动探测已关闭/);
+  assert.match(ui.probeScheduleText({enabled: true, startup: false, idle_seconds: 0, concurrency: 4}), /自动探测已关闭/);
+  assert.match(ui.probeScheduleText({enabled: true, startup: true, idle_seconds: 60, concurrency: 4}), /冷却恢复后核对/);
+  const canceled = ui.probeBadge({ok: false, reason: 'canceled'});
+  assert.equal(canceled.textContent, '已取消');
+  assert.match(canceled.className, /badge-muted/);
   for (const [api, endpoint] of Object.entries({ chat_completions: '/v1/chat/completions', responses: '/v1/responses', claude: '/v1/messages' })) {
     assert.equal(ui.upstreamAPILabel(api), endpoint);
     assert.equal(ui.CHOICE_LABELS.upstream_api[api], endpoint);

@@ -209,8 +209,30 @@ func TestProbesEndpointReportsWhatWasFound(t *testing.T) {
 	if answer.Retention["keep"] == nil {
 		t.Fatalf("retention = %#v, want the configured bound", answer.Retention)
 	}
-	if answer.Policy["startup"] == nil {
+	if answer.Policy["startup"] == nil || answer.Policy["enabled"] != true {
 		t.Fatalf("policy = %#v, want the probe schedule settings", answer.Policy)
+	}
+}
+
+func TestProbesEndpointReportsDisabledAutomaticProbing(t *testing.T) {
+	service := &fakeProbes{}
+	server := probeServer(t, service)
+	server.PolicyDefaults.Probe.Enabled = false
+	request := httptest.NewRequest(http.MethodGet, "/management/probes", nil)
+	request.Header.Set("Authorization", "Bearer management-secret")
+	response := httptest.NewRecorder()
+	server.Handler().ServeHTTP(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("status = %d: %s", response.Code, response.Body.String())
+	}
+	var answer struct {
+		Policy map[string]any `json:"policy"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &answer); err != nil {
+		t.Fatal(err)
+	}
+	if answer.Policy["enabled"] != false || answer.Policy["startup"] != true || answer.Policy["idle_seconds"].(float64) <= 0 {
+		t.Fatalf("policy = %v, want disabled master switch with trigger settings preserved", answer.Policy)
 	}
 }
 

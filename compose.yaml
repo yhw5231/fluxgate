@@ -84,6 +84,8 @@ services:
       # 熔断基础冷却时长与上限（按失败次数指数递增）
       FLUXGATE_BREAKER_BASE_COOLDOWN: "${FLUXGATE_BREAKER_BASE_COOLDOWN:-30s}"
       FLUXGATE_BREAKER_MAX_COOLDOWN: "${FLUXGATE_BREAKER_MAX_COOLDOWN:-15m}"
+      # 自动探测总开关：关闭启动、空闲和冷却恢复探测；手动探测仍可用
+      FLUXGATE_PROBE_ENABLED: "${FLUXGATE_PROBE_ENABLED:-true}"
       # 请求记录：管理台「请求记录」页读的就是它，上游返回的报错原文只存在这里。
       # 关闭后不再记录新请求；保留条数决定日志表最多留多少条，写满后自动删旧的。
       FLUXGATE_REQUEST_LOG_ENABLED: "${FLUXGATE_REQUEST_LOG_ENABLED:-true}"

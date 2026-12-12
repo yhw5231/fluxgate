@@ -1127,9 +1127,12 @@ Three things trigger a probe:
 A line that is cooling down or disabled is not probed for idleness: it is out for a
 reason, and probing it would spend the account's quota to learn what the circuit
 already says. It is probed once when it comes back, provided automatic probing is
-enabled. Setting `gateway.probe.startup` to `false` and
-`gateway.probe.idle_seconds` to `0` disables all automatic probes, including
-recovery checks. Manual checks remain available.
+enabled. Set `gateway.probe.enabled` to `false` to stop all automatic probes,
+including startup, idle and recovery checks, and cancel queued and running
+automatic requests immediately. Requests already received by the upstream cannot
+be recalled; their canceled results remain in the log. Manual checks remain
+available. For existing configurations, setting `gateway.probe.startup` to `false`
+and `gateway.probe.idle_seconds` to `0` also keeps every automatic trigger off.
 
 **A probe never changes a circuit.** It records evidence, not a decision: bringing
 a line back into service is 恢复 (the console's manual clear) or its cooldown
@@ -1698,15 +1701,20 @@ reported as unknown rather than as zero.
 
 ### Probe settings
 
+- `FLUXGATE_PROBE_ENABLED`: Master switch for all automatic probes. Default: `true`.
+  Set it to `false` to disable startup, idle and cooldown recovery probes. The
+  console setting `gateway.probe.enabled` takes effect immediately and cancels
+  queued and running automatic requests. Manual checks remain available.
 - `FLUXGATE_PROBE_STARTUP`: Whether the account probe sweeps every eligible line once
   after the gateway starts. Default: `true`. Changing it in the console takes effect
   at the next restart when enabling it, because the sweep is a startup event.
-  Disabling it also stops pending startup checks that have not been sent.
+  Disabling it cancels queued and running startup checks. The master switch must
+  also be enabled for the startup sweep to run.
 - `FLUXGATE_PROBE_IDLE`: How long a line may carry no traffic before it is probed,
   in seconds. Default: `7200` (two hours). `0` switches idle probing off. With
   startup probing also disabled, all automatic probes stop, including recovery
-  checks. A request already in flight can still finish; queued checks re-read the
-  current settings before sending.
+  checks. Disabling a trigger cancels its queued and running requests; re-enabling
+  does not resume canceled work.
 - `FLUXGATE_PROBE_CONCURRENCY`: How many probes may be in flight at once. Default:
   `4`. A probe spends a small amount of the account's quota, and a startup sweep over
   many lines would otherwise hit every account at the same moment.
@@ -1752,7 +1760,8 @@ back; restoring a section's defaults does that for every value in it.
 | `gateway.traffic_limit.monthly_inbound_bytes` | Monthly inbound byte limit; `0` disables it. |
 | `gateway.traffic_limit.monthly_outbound_bytes` | Monthly outbound byte limit; `0` disables it. |
 | `gateway.traffic_limit.monthly_total_bytes` | Monthly combined byte limit; `0` disables it. |
-| `gateway.probe.startup` | Whether the account probe sweeps every line once after a restart. |
+| `gateway.probe.enabled` | Master switch for startup, idle and cooldown recovery probes; disabling cancels queued and running automatic requests. |
+| `gateway.probe.startup` | Whether the account probe sweeps every line once after a restart, when automatic probing is enabled. |
 | `gateway.probe.idle_seconds` | How long a line may carry no traffic before it is probed; `0` switches idle probing off. |
 | `gateway.probe.concurrency` | How many probes may be in flight at once. |
 | `gateway.probe.keep` | How many probe records the log holds, newest kept. |

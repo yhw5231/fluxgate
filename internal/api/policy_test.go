@@ -29,6 +29,7 @@ func TestPolicyUpdateStoresReportsAndClearsValues(t *testing.T) {
 			policy.KeyTrafficMonthlyInboundBytes:  1048576,
 			policy.KeyTrafficMonthlyOutboundBytes: 2097152,
 			policy.KeyTrafficMonthlyTotalBytes:    3145728,
+			policy.KeyProbeEnabled:                false,
 		},
 	})
 	if response.status != http.StatusOK {
@@ -44,6 +45,9 @@ func TestPolicyUpdateStoresReportsAndClearsValues(t *testing.T) {
 	}
 
 	applied := policyFromResponse(t, response)
+	if stored[policy.KeyProbeEnabled] != "false" || applied[policy.KeyProbeEnabled] != false {
+		t.Errorf("probe master switch = stored %q / applied %v, want false", stored[policy.KeyProbeEnabled], applied[policy.KeyProbeEnabled])
+	}
 	if value, ok := applied[policy.KeyRetryMaxAttempts].(float64); !ok || value != 4 {
 		t.Errorf("policy.max_attempts = %v, want 4", applied[policy.KeyRetryMaxAttempts])
 	}
@@ -65,7 +69,7 @@ func TestPolicyUpdateStoresReportsAndClearsValues(t *testing.T) {
 	// Clearing a value removes the override instead of storing an empty one, so
 	// the process default applies again.
 	response = callManagement(server, http.MethodPut, "/management/policy", "management-secret", map[string]any{
-		"settings": map[string]any{policy.KeyRetryMaxAttempts: nil},
+		"settings": map[string]any{policy.KeyRetryMaxAttempts: nil, policy.KeyProbeEnabled: nil},
 	})
 	if response.status != http.StatusOK {
 		t.Fatalf("PUT /management/policy (clear) status = %d, body = %v", response.status, response.body)
@@ -79,6 +83,9 @@ func TestPolicyUpdateStoresReportsAndClearsValues(t *testing.T) {
 	}
 	if value := policyFromResponse(t, response)[policy.KeyRetryMaxAttempts]; value != float64(policy.Default().Retry.MaxAttempts) {
 		t.Errorf("policy.max_attempts = %v, want the default back", value)
+	}
+	if _, present := stored[policy.KeyProbeEnabled]; present || policyFromResponse(t, response)[policy.KeyProbeEnabled] != true {
+		t.Error("clearing the probe master switch did not restore the default")
 	}
 }
 

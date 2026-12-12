@@ -99,6 +99,7 @@ func (s *Server) handleProbes(w http.ResponseWriter, r *http.Request) {
 			"count": total,
 		},
 		"policy": map[string]any{
+			"enabled":      applied.Enabled,
 			"startup":      applied.Startup,
 			"idle_seconds": applied.IdleSeconds,
 			"concurrency":  applied.Concurrency,

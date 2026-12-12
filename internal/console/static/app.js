@@ -3241,6 +3241,7 @@
 
   var PROBE_REASON_LABELS = {
     ok: '正常',
+    canceled: '已取消',
     unreachable: '无法连接',
     invalid_proxy: '代理不可用',
     auth_rejected: '鉴权失败',
@@ -3252,6 +3253,7 @@
 
   var PROBE_REASON_VARIANTS = {
     ok: 'success',
+    canceled: 'muted',
     rate_limited: 'warning',
     bad_status: 'warning',
     wrong_answer: 'warning',
@@ -3290,6 +3292,9 @@
    * "nothing happened". */
   function probeScheduleText(policy) {
     if (!policy) { return ''; }
+    if (policy.enabled === false || (!policy.startup && number(policy.idle_seconds) <= 0)) {
+      return '自动探测已关闭 · 手动探测可用';
+    }
     var parts = [];
     parts.push(policy.startup ? '启动后核对全部线路' : '启动探测已关闭');
     var idle = number(policy.idle_seconds);
@@ -5840,7 +5845,7 @@
     },
     probe: {
       title: '账号探测',
-      help: '用线路自己的密钥问一道随机多位数四则运算题（加、减、乘、除，答案随机且不出现在题干里），判断账号还能不能用。「探测」页读的就是这些结果。启动探测在进程启动后核对全部线路；空闲探测在一条线路连续无调用超过间隔时核对它；从冷却中被放出来的线路也会核对一次。关闭启动探测并将空闲间隔设为 0，可关闭全部自动探测（含冷却恢复）；手动探测仍然可用。探测只记录事实，不会改变熔断状态。'
+      help: '用线路自己的密钥问一道随机多位数四则运算题，判断账号还能不能用。「启用自动探测」统一控制启动、空闲和冷却恢复探测；关闭并保存后立即停止全部自动探测，取消等待中和执行中的自动请求。手动探测仍然可用。探测只记录事实，不会改变熔断状态。'
     }
   };
 
@@ -5865,8 +5870,9 @@
     'gateway.traffic_limit.monthly_inbound_bytes': { label: '每月入站上限', unit: 'bytes', help: '入站 = 客户端发来 + 上游返回；超过此字节数后暂停公共代理。0 表示不限制。' },
     'gateway.traffic_limit.monthly_outbound_bytes': { label: '每月出站上限', unit: 'bytes', help: '出站 = 发给客户端 + 发给上游；超过此字节数后暂停公共代理。0 表示不限制。' },
     'gateway.traffic_limit.monthly_total_bytes': { label: '每月总流量上限', unit: 'bytes', help: '总流量 = 入站 + 出站；超过此字节数后暂停公共代理。0 表示不限制。' },
-    'gateway.probe.startup': { label: '启动后核对线路', help: '进程启动后核对全部线路的账号状态；开启在下次重启后生效，关闭会停止尚未发出的启动探测。关闭此项并将空闲间隔设为 0，也会关闭冷却恢复探测。' },
-    'gateway.probe.idle_seconds': { label: '空闲多久后探测', unit: 's', help: '一条线路连续这么久没有被调用（也没有被探测）时核对一次；0 表示关闭空闲探测。启动探测也关闭时，全部自动探测（含冷却恢复）都停止；已发出的请求仍可完成。' },
+    'gateway.probe.enabled': { label: '启用自动探测', help: '自动探测总开关：关闭并保存后，启动、空闲、冷却恢复均不再探测，已排队和正在执行的自动请求也会取消；手动探测不受影响。' },
+    'gateway.probe.startup': { label: '启动后核对线路', help: '自动探测开启时，进程启动后核对全部线路；开启在下次重启后生效，关闭会取消等待中和执行中的启动探测。此项仅控制启动探测；关闭所有自动探测请使用总开关。' },
+    'gateway.probe.idle_seconds': { label: '空闲多久后探测', unit: 's', help: '自动探测开启时，一条线路连续这么久没有被调用或探测，就核对一次；0 表示关闭空闲探测。启动探测也关闭时，冷却恢复探测同样停止。' },
     'gateway.probe.concurrency': { label: '探测并发', unit: 'count', help: '同时进行中的探测请求上限：启动探测会一次核对很多账号，不设上限会瞬间打满上游额度。' },
     'gateway.probe.keep': { label: '保留条数', unit: 'count', help: '只保留最近的这么多条探测记录，更早的在写入新记录时被删除。' }
   };

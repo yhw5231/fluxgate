@@ -218,6 +218,9 @@ func Load() (Config, error) {
 	if cfg.Usage.Keep, err = intEnv("FLUXGATE_USAGE_LOG_KEEP", cfg.Usage.Keep, true); err != nil {
 		return Config{}, err
 	}
+	if cfg.Probe.Enabled, err = boolEnv("FLUXGATE_PROBE_ENABLED", cfg.Probe.Enabled); err != nil {
+		return Config{}, err
+	}
 	if cfg.Probe.Startup, err = boolEnv("FLUXGATE_PROBE_STARTUP", cfg.Probe.Startup); err != nil {
 		return Config{}, err
 	}

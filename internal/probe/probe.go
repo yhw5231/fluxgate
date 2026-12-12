@@ -64,6 +64,7 @@ const (
 // its own language; Detail carries the underlying error for diagnosis.
 const (
 	ReasonOK            = "ok"
+	ReasonCanceled      = "canceled"
 	ReasonUnreachable   = "unreachable"
 	ReasonInvalidProxy  = "invalid_proxy"
 	ReasonAuthRejected  = "auth_rejected"

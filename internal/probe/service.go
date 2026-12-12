@@ -2,6 +2,7 @@ package probe
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"sort"
@@ -33,9 +34,12 @@ import (
 
 // Settings are the probe policy values in force. They come from the runtime
 // policy, so a console write applies to the next scan without a restart.
-// With Startup false and Idle zero, all automatic probes, including recovery,
-// are disabled. Manual checks remain available.
+// Enabled gates all automatic probes, including recovery. Startup false and Idle
+// zero also disable automatic probing. Manual checks remain available.
 type Settings struct {
+	// Enabled controls every automatic trigger. Disabling it cancels running and
+	// queued automatic checks without affecting manual checks.
+	Enabled bool
 	// Startup probes every eligible line once after the gateway starts.
 	Startup bool
 	// Idle is how long a line may carry no traffic before it is probed. Zero
@@ -78,6 +82,12 @@ func (s Settings) Normalized() Settings {
 // by a scan or startup sweep. Recovery follows whether any automatic probing is
 // enabled; it must not send requests when both automatic settings are off.
 func (s Settings) allows(kind Kind) bool {
+	if kind == KindManual {
+		return true
+	}
+	if !s.Enabled {
+		return false
+	}
 	switch kind {
 	case KindStartup:
 		return s.Startup
@@ -85,8 +95,6 @@ func (s Settings) allows(kind Kind) bool {
 		return s.Idle > 0
 	case KindRecovery:
 		return s.Startup || s.Idle > 0
-	case KindManual:
-		return true
 	default:
 		return false
 	}
@@ -159,6 +167,10 @@ type Service struct {
 	RecordRun func(Result)
 
 	settings atomic.Pointer[Settings]
+	// settingsMu makes registering a run atomic with disabling its trigger, so
+	// a settings update also cancels work that has already passed the live check.
+	settingsMu sync.Mutex
+	automatic  map[*automaticRun]struct{}
 	// activity is when each line last carried traffic, which is the clock the idle
 	// probe measures.
 	activity *activity
@@ -174,6 +186,13 @@ type Service struct {
 	// console) may be in flight, so repeated clicks do not stack.
 	asyncBusy atomic.Bool
 }
+
+type automaticRun struct {
+	kind   Kind
+	cancel context.CancelCauseFunc
+}
+
+var errAutomaticProbingDisabled = errors.New("automatic probing was disabled")
 
 // NewService returns a service with default settings.
 func NewService() *Service {
@@ -192,7 +211,39 @@ func (s *Service) SetSettings(settings Settings) {
 		return
 	}
 	normalized := settings.Normalized()
+	s.settingsMu.Lock()
+	defer s.settingsMu.Unlock()
 	s.settings.Store(&normalized)
+	for run := range s.automatic {
+		if !normalized.allows(run.kind) {
+			run.cancel(errAutomaticProbingDisabled)
+		}
+	}
+}
+
+// runContext binds a batch to the policy that allowed it. Once disabled, its
+// queued work stays canceled even if automatic probing is enabled again.
+func (s *Service) runContext(ctx context.Context, kind Kind) (context.Context, func()) {
+	s.settingsMu.Lock()
+	defer s.settingsMu.Unlock()
+	if ctx.Err() != nil || !s.currentSettings().allows(kind) {
+		return nil, func() {}
+	}
+	if kind == KindManual {
+		return ctx, func() {}
+	}
+	runCtx, cancel := context.WithCancelCause(ctx)
+	run := &automaticRun{kind: kind, cancel: cancel}
+	if s.automatic == nil {
+		s.automatic = make(map[*automaticRun]struct{})
+	}
+	s.automatic[run] = struct{}{}
+	return runCtx, func() {
+		s.settingsMu.Lock()
+		defer s.settingsMu.Unlock()
+		delete(s.automatic, run)
+		cancel(nil)
+	}
 }
 
 // currentSettings returns the policy in force.
@@ -240,16 +291,18 @@ func (s *Service) Start(parent context.Context) {
 		s.cancel = cancel
 		settings := s.currentSettings()
 
-		if settings.Startup {
+		startupCtx, finishStartup := s.runContext(ctx, KindStartup)
+		if startupCtx != nil {
 			s.wg.Add(1)
 			go func() {
 				defer s.wg.Done()
+				defer finishStartup()
 				// The sweep runs after Start returns, so the gateway is already
 				// serving before the first probe goes out.
 				timer := time.NewTimer(startupDelay)
 				defer timer.Stop()
 				select {
-				case <-ctx.Done():
+				case <-startupCtx.Done():
 					return
 				case <-timer.C:
 				}
@@ -262,7 +315,7 @@ func (s *Service) Start(parent context.Context) {
 					return
 				}
 				s.logger().Info("probe_startup_sweep", "lines", len(lines))
-				s.runLines(ctx, lines, KindStartup, current)
+				s.runLines(startupCtx, lines, KindStartup, current)
 			}()
 		}
 
@@ -610,6 +663,18 @@ func (s *Service) runLinesMixed(ctx context.Context, lines []Line, kinds []Kind,
 	if len(lines) == 0 {
 		return nil
 	}
+	runContexts := make(map[Kind]context.Context)
+	for index := range lines {
+		kind := KindManual
+		if index < len(kinds) {
+			kind = kinds[index]
+		}
+		if _, known := runContexts[kind]; !known {
+			runCtx, finish := s.runContext(ctx, kind)
+			defer finish()
+			runContexts[kind] = runCtx
+		}
+	}
 	concurrency := settings.Concurrency
 	if concurrency <= 0 {
 		concurrency = 1
@@ -634,10 +699,16 @@ func (s *Service) runLinesMixed(ctx context.Context, lines []Line, kinds []Kind,
 			for item := range jobs {
 				// A console write may disable this trigger while an earlier probe
 				// is in flight. Recheck before sending each queued request.
-				if ctx.Err() != nil || !s.currentSettings().allows(item.kind) {
+				runCtx := runContexts[item.kind]
+				if runCtx == nil || runCtx.Err() != nil || !s.currentSettings().allows(item.kind) {
 					continue
 				}
-				result := s.Prober.Probe(ctx, item.line, item.kind)
+				result := s.Prober.Probe(runCtx, item.line, item.kind)
+				if errors.Is(context.Cause(runCtx), errAutomaticProbingDisabled) {
+					result.OK = false
+					result.Reason = ReasonCanceled
+					result.Detail = errAutomaticProbingDisabled.Error()
+				}
 				s.record(ctx, result, settings)
 				resultsMu.Lock()
 				results = append(results, result)
@@ -677,7 +748,7 @@ func (s *Service) record(ctx context.Context, result Result, settings Settings) 
 	// A probe is traffic to that account, so it restarts the idle clock.
 	s.activity.note(result.ChannelID, result.Model, result.At)
 	level := slog.LevelInfo
-	if !result.OK {
+	if !result.OK && result.Reason != ReasonCanceled {
 		level = slog.LevelWarn
 	}
 	s.logger().Log(ctx, level, "probe_completed",
