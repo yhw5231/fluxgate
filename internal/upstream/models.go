@@ -122,6 +122,9 @@ type Request struct {
 	// system proxy settings, which is also what the routing engine falls back to
 	// when no proxy is configured for an upstream.
 	ProxyURL string
+	// RequireComplete is for automatic reconciliation. Only an explicit, fully
+	// readable list (including an empty array) can authorize removals.
+	RequireComplete bool
 }
 
 // Result is what an upstream answered.
@@ -266,7 +269,7 @@ func (c *Client) fetch(ctx context.Context, client *http.Client, endpoint string
 	}
 	defer response.Body.Close()
 
-	body, err := io.ReadAll(io.LimitReader(response.Body, maxBodyBytes))
+	body, err := io.ReadAll(io.LimitReader(response.Body, maxBodyBytes+1))
 	if err != nil {
 		return nil, failure(ReasonUnreachable, response.StatusCode, "reading the model list failed: "+err.Error())
 	}
@@ -281,7 +284,10 @@ func (c *Client) fetch(ctx context.Context, client *http.Client, endpoint string
 			fmt.Sprintf("the upstream answered HTTP %d", response.StatusCode))
 	}
 
-	models, err := parseModels(body)
+	if int64(len(body)) > maxBodyBytes || (request.RequireComplete && response.StatusCode != http.StatusOK) {
+		return nil, failure(ReasonUnreadable, response.StatusCode, "incomplete model listing")
+	}
+	models, err := parseModels(body, request.RequireComplete)
 	if err != nil {
 		return nil, failure(ReasonUnreadable, response.StatusCode, err.Error())
 	}
@@ -354,15 +360,21 @@ func parseBaseURL(value string) (*url.URL, error) {
 // the id also appears as a plain string and under a few other keys, so the
 // shapes that carry the same information are all accepted rather than making an
 // operator rename a working upstream's output.
-func parseModels(body []byte) ([]string, error) {
+func parseModels(body []byte, requireComplete bool) ([]string, error) {
 	var decoded any
 	if err := json.Unmarshal(body, &decoded); err != nil {
 		return nil, errors.New("the upstream did not answer a JSON model list")
 	}
 	names := map[string]struct{}{}
-	collectModels(decoded, names)
-	if len(names) == 0 {
-		return nil, errors.New("the upstream answered with no model names")
+	if requireComplete {
+		if !completeModels(decoded, names) {
+			return nil, errors.New("the upstream did not return a complete model list")
+		}
+	} else {
+		collectModels(decoded, names)
+		if len(names) == 0 {
+			return nil, errors.New("the upstream answered with no model names")
+		}
 	}
 	models := make([]string, 0, len(names))
 	for name := range names {
@@ -370,6 +382,56 @@ func parseModels(body []byte) ([]string, error) {
 	}
 	sort.Strings(models)
 	return models, nil
+}
+
+// The interactive picker can offer partial results. Sync must never interpret
+// an error envelope, a page or an unrecognized entry as a deleted model.
+func completeModels(value any, names map[string]struct{}) bool {
+	switch v := value.(type) {
+	case map[string]any:
+		if v["error"] != nil || v["success"] == false || v["object"] == "error" || v["type"] == "error" {
+			return false
+		}
+		for _, key := range []string{"has_more", "hasMore", "next", "next_page", "next_page_token", "nextPageToken", "next_cursor"} {
+			switch v[key] {
+			case nil, false, "", float64(0):
+			default:
+				return false
+			}
+		}
+		for _, key := range []string{"data", "models", "result"} {
+			if list, ok := v[key]; ok {
+				if total, ok := v["total"].(float64); ok {
+					if entries, ok := list.([]any); ok && total > float64(len(entries)) {
+						return false
+					}
+				}
+				return completeModels(list, names)
+			}
+		}
+	case []any:
+		for _, entry := range v {
+			name := modelName(entry)
+			if name == "" {
+				return false
+			}
+			names[name] = struct{}{}
+		}
+		return true
+	}
+	return false
+}
+
+func modelName(entry any) string {
+	if fields, ok := entry.(map[string]any); ok {
+		for _, key := range []string{"id", "model", "name"} {
+			if name, ok := fields[key].(string); ok && strings.TrimSpace(name) != "" {
+				return strings.TrimSpace(name)
+			}
+		}
+	}
+	name, _ := entry.(string)
+	return strings.TrimSpace(name)
 }
 
 // collectModels walks a decoded listing for model names. It descends into the
@@ -402,21 +464,8 @@ func collectModels(value any, names map[string]struct{}) {
 				collectModels(nested, names)
 			}
 		}
-		for _, key := range []string{"id", "model", "name"} {
-			name, ok := typed[key].(string)
-			if !ok {
-				continue
-			}
-			trimmed := strings.TrimSpace(name)
-			if trimmed == "" {
-				continue
-			}
-			names[trimmed] = struct{}{}
-			break
-		}
-	case string:
-		if trimmed := strings.TrimSpace(typed); trimmed != "" {
-			names[trimmed] = struct{}{}
-		}
+	}
+	if name := modelName(value); name != "" {
+		names[name] = struct{}{}
 	}
 }

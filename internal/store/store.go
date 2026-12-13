@@ -31,6 +31,15 @@ type Store interface {
 	Close() error
 }
 
+// ModelSyncStore is the small write surface used by the automatic model
+// reconciler. It is kept separate from Store so the scheduler can be tested
+// without knowing the rest of the gateway store.
+type ModelSyncStore interface {
+	ListResource(ctx context.Context, name string) ([]map[string]any, error)
+	UpstreamKey(ctx context.Context, id int64) (string, error)
+	UpdateResource(ctx context.Context, name string, id int64, values map[string]any) (map[string]any, error)
+}
+
 // Configuration is an immutable snapshot loaded from the existing SQLite
 // tables. The Go gateway does not migrate or mutate these application tables.
 type Configuration struct {

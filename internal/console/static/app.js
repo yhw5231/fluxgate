@@ -554,6 +554,10 @@
         label: '对话轮数上限', type: 'number', step: '1', placeholder: '0',
         help: '只对这个上游生效。超限时网关在转发前返回客户端压缩并重试的指令；Responses 链会按网关记录的 response ID 累计，未知 ID 会要求压缩完整历史并移除 previous_response_id。POST /v1/responses/compact 不受此轮数限制；留空或 0 表示不限制。'
       },
+      auto_sync_models: {
+        label: '自动同步模型列表',
+        help: '开启后立即按第一个密钥可见的完整列表同步，自动启用新增模型，移除上游不再提供的模型。手动取消勾选的模型也会在下次同步时恢复。同步间隔在「设置 → 运行策略 → 模型同步」中调整，默认 30 分钟。'
+      },
       models: { label: '模型', help: '勾选这个上游提供的模型，保存后网关自动建立路由。' },
       model_mapping: { label: '模型映射', help: '把客户端请求的模型名换成上游认识的模型名。' }
     },
@@ -945,6 +949,11 @@
 
   function upstreamModelsCell(row) {
     var models = parseJSON(row.models);
+    if (row.auto_sync_models) {
+      var synced = tag((Array.isArray(models) ? models.length : 0) + ' · 自动同步');
+      synced.title = Array.isArray(models) ? models.join('\n') : '';
+      return synced;
+    }
     if (!Array.isArray(models) || models.length === 0) {
       return element('span', 'cell-muted', '未选择');
     }
@@ -5191,9 +5200,11 @@
     wrapper.setAttribute('data-field', field.name);
 
     var inputID = 'editor-field-' + resource + '-' + field.name;
-    var label = element('label', 'field-label', meta.label || field.name);
-    label.setAttribute('for', inputID);
-    wrapper.appendChild(label);
+    if (field.kind !== 'bool') {
+      var label = element('label', 'field-label', meta.label || field.name);
+      label.setAttribute('for', inputID);
+      wrapper.appendChild(label);
+    }
 
     var input = createInput(resource, field, meta, inputID, row);
     wrapper.appendChild(input.node);
@@ -5826,7 +5837,7 @@
    * how long a failing line is held out of rotation. The gateway owns the field
    * list, so a policy value added there shows up here without a change to this
    * file; only the labels and the wording of each section live here. */
-  var POLICY_SECTION_ORDER = ['request', 'failover', 'retry', 'breaker', 'request_log', 'usage', 'traffic_limit', 'probe'];
+  var POLICY_SECTION_ORDER = ['request', 'failover', 'retry', 'breaker', 'request_log', 'usage', 'traffic_limit', 'model_sync', 'probe'];
 
   var POLICY_SECTIONS = {
     request: {
@@ -5857,6 +5868,10 @@
       title: '流量限制',
       help: '按流量统计页所示的自然月总量限制公共代理服务。单位为字节，填 0 表示不限制；超过任一启用的上限后，/v1 公共代理接口返回 503，管理后台和流量查询仍可用。月份按流量统计时区切换。'
     },
+    model_sync: {
+      title: '模型同步',
+      help: '只同步状态为启用且已勾选「自动同步模型列表」的上游。获取失败时保留原列表。'
+    },
     probe: {
       title: '账号探测',
       help: '用线路自己的密钥问一道随机多位数四则运算题，判断账号还能不能用。「启用自动探测」统一控制启动、空闲和冷却恢复探测；关闭并保存后立即停止全部自动探测，取消等待中和执行中的自动请求。手动探测仍然可用。探测只记录事实，不会改变熔断状态。'
@@ -5864,6 +5879,7 @@
   };
 
   var POLICY_FIELDS = {
+    'gateway.model_sync.interval_minutes': { label: '模型同步间隔', unit: 'min', help: '默认 30 分钟，支持 1 到 10080 分钟。保存后生效。' },
     'gateway.request.timeout_seconds': { label: '上游请求超时', unit: 's', help: '每次请求单独计时；超过后本次上游尝试会取消并按超时错误处理。未被环境变量覆盖时默认 120 秒。' },
     'gateway.failover.enabled': { label: '启用故障转移' },
     'gateway.failover.cross_upstream': { label: '允许跨上游转移', help: '关闭后只在同一个上游的不同密钥之间切换，不会换到其它上游。' },
@@ -5891,7 +5907,7 @@
     'gateway.probe.keep': { label: '保留条数', unit: 'count', help: '只保留最近的这么多条探测记录，更早的在写入新记录时被删除。' }
   };
 
-  var POLICY_UNITS = { count: '次', ms: '毫秒', s: '秒', x: '倍', bytes: '字节' };
+  var POLICY_UNITS = { count: '次', ms: '毫秒', s: '秒', min: '分钟', x: '倍', bytes: '字节' };
 
   function policyUnit(unit) {
     return POLICY_UNITS[unit] || unit;

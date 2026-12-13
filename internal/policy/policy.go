@@ -59,6 +59,10 @@ const (
 	KeyProbeConcurrency = "gateway.probe.concurrency"
 	KeyProbeKeep        = "gateway.probe.keep"
 
+	KeyModelSyncIntervalMinutes     = "gateway.model_sync.interval_minutes"
+	DefaultModelSyncIntervalMinutes = 30
+	maxModelSyncIntervalMinutes     = 7 * 24 * 60
+
 	maxAttemptsCeiling           = 64
 	maxAttemptsPerChannelCeiling = 64
 	maxBackoffCeilingMS          = int64(10 * 60 * 1000)
@@ -93,6 +97,7 @@ const (
 	SectionRequestLog   = "request_log"
 	SectionUsage        = "usage"
 	SectionProbe        = "probe"
+	SectionModelSync    = "model_sync"
 	SectionTrafficLimit = "traffic_limit"
 )
 
@@ -147,19 +152,21 @@ func Fields() []Field {
 		{Key: KeyProbeIdleSeconds, Section: SectionProbe, Kind: KindInt, Unit: "s", Min: number(0), Max: number(float64(maxProbeIdleSeconds))},
 		{Key: KeyProbeConcurrency, Section: SectionProbe, Kind: KindInt, Unit: "count", Min: number(1), Max: number(float64(maxProbeConcurrency))},
 		{Key: KeyProbeKeep, Section: SectionProbe, Kind: KindInt, Unit: "count", Min: number(1), Max: number(float64(maxProbeKeep))},
+		{Key: KeyModelSyncIntervalMinutes, Section: SectionModelSync, Kind: KindInt, Unit: "min", Min: number(1), Max: number(maxModelSyncIntervalMinutes)},
 	}
 }
 
 // Policy is the complete runtime traffic policy.
 type Policy struct {
-	RequestTimeout time.Duration
-	Retry          domain.RetryPolicy
-	Failover       domain.FailoverPolicy
-	Breaker        breaker.Policy
-	RequestLog     RequestLogPolicy
-	Usage          UsagePolicy
-	TrafficLimit   TrafficLimitPolicy
-	Probe          ProbePolicy
+	RequestTimeout           time.Duration
+	Retry                    domain.RetryPolicy
+	Failover                 domain.FailoverPolicy
+	Breaker                  breaker.Policy
+	RequestLog               RequestLogPolicy
+	Usage                    UsagePolicy
+	TrafficLimit             TrafficLimitPolicy
+	Probe                    ProbePolicy
+	ModelSyncIntervalMinutes int
 }
 
 // TrafficLimitPolicy pauses public proxy endpoints after the gateway transfers
@@ -217,7 +224,8 @@ type RequestLogPolicy struct {
 // values, and they are what a value returns to when its override is cleared.
 func Default() Policy {
 	return Policy{
-		RequestTimeout: 120 * time.Second,
+		RequestTimeout:           120 * time.Second,
+		ModelSyncIntervalMinutes: DefaultModelSyncIntervalMinutes,
 		Retry: domain.RetryPolicy{
 			MaxAttempts:           defaultMaxAttempts,
 			MaxAttemptsPerChannel: defaultMaxAttemptsPerChannel,
@@ -302,11 +310,12 @@ func (p Policy) Values() map[string]any {
 		KeyTrafficMonthlyOutboundBytes: p.TrafficLimit.MonthlyOutboundBytes,
 		KeyTrafficMonthlyTotalBytes:    p.TrafficLimit.MonthlyTotalBytes,
 
-		KeyProbeEnabled:     p.Probe.Enabled,
-		KeyProbeStartup:     p.Probe.Startup,
-		KeyProbeIdleSeconds: int64(p.Probe.IdleSeconds),
-		KeyProbeConcurrency: int64(p.Probe.Concurrency),
-		KeyProbeKeep:        int64(p.Probe.Keep),
+		KeyProbeEnabled:             p.Probe.Enabled,
+		KeyProbeStartup:             p.Probe.Startup,
+		KeyProbeIdleSeconds:         int64(p.Probe.IdleSeconds),
+		KeyProbeConcurrency:         int64(p.Probe.Concurrency),
+		KeyProbeKeep:                int64(p.Probe.Keep),
+		KeyModelSyncIntervalMinutes: int64(p.ModelSyncIntervalMinutes),
 	}
 }
 
@@ -450,6 +459,8 @@ func Validate(p Policy) error {
 		return ConstraintError{KeyProbeConcurrency, fmt.Sprintf("must be between 1 and %d", maxProbeConcurrency)}
 	case p.Probe.Keep < 1 || int64(p.Probe.Keep) > maxProbeKeep:
 		return ConstraintError{KeyProbeKeep, fmt.Sprintf("must be between 1 and %d", maxProbeKeep)}
+	case p.ModelSyncIntervalMinutes < 1 || p.ModelSyncIntervalMinutes > maxModelSyncIntervalMinutes:
+		return ConstraintError{KeyModelSyncIntervalMinutes, fmt.Sprintf("must be between 1 and %d", maxModelSyncIntervalMinutes)}
 	case !validBreakerMode(p.Breaker.Mode):
 		return ConstraintError{KeyBreakerMode, "must be one of " + strings.Join(fieldChoices(KeyBreakerMode), ", ")}
 	}
@@ -711,7 +722,7 @@ func setValue(current Policy, key, text string) (Policy, error) {
 		} else {
 			next.Probe.Startup = flag
 		}
-	case KeyProbeIdleSeconds, KeyProbeConcurrency, KeyProbeKeep:
+	case KeyProbeIdleSeconds, KeyProbeConcurrency, KeyProbeKeep, KeyModelSyncIntervalMinutes:
 		number, err := strconv.Atoi(text)
 		if err != nil {
 			return current, err
@@ -723,6 +734,8 @@ func setValue(current Policy, key, text string) (Policy, error) {
 			next.Probe.Concurrency = number
 		case KeyProbeKeep:
 			next.Probe.Keep = number
+		case KeyModelSyncIntervalMinutes:
+			next.ModelSyncIntervalMinutes = number
 		}
 	default:
 		return current, fmt.Errorf("unknown policy setting %q", key)

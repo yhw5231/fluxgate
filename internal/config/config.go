@@ -100,13 +100,14 @@ type Config struct {
 // overrides individual values of it; the environment supplies the rest.
 func (c Config) Policy() policy.Policy {
 	return policy.Policy{
-		RequestTimeout: c.RequestTimeout,
-		Retry:          c.Retry,
-		Failover:       c.Failover,
-		Breaker:        c.Breaker,
-		RequestLog:     c.RequestLog,
-		Usage:          c.Usage,
-		Probe:          c.Probe,
+		RequestTimeout:           c.RequestTimeout,
+		Retry:                    c.Retry,
+		Failover:                 c.Failover,
+		Breaker:                  c.Breaker,
+		RequestLog:               c.RequestLog,
+		Usage:                    c.Usage,
+		Probe:                    c.Probe,
+		ModelSyncIntervalMinutes: policy.DefaultModelSyncIntervalMinutes,
 	}
 }
 

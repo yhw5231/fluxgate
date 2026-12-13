@@ -480,6 +480,7 @@ upstreams:
   answer names the address that served the listing. A probe that fails says which
   address it tried, which way the request left the gateway, and what the error was,
   so a wrong address and a missing proxy can be told apart.
+- **自动同步模型列表是可选的。** 在上游开启「自动同步模型列表」后，网关会先用该上游的第一把密钥获取完整模型列表；新出现的模型会自动加入并启用，上游不再返回的模型会自动移除。同步失败、返回错误状态、分页不完整或无法识别的响应都不会覆盖现有列表；已有的模型映射会尽量保留，通道名称变化时更新为上游当前返回的名称。手动取消勾选的模型会在下一次同步时恢复。同步周期在「设置 → 运行策略 → 模型同步」中设置，默认每 30 分钟一次；保存上游或开启开关后会立即触发一次同步。
 - **Routing is derived.** Selecting a model creates its route and one line per key;
   deselecting it removes them once no other upstream serves that model. A route the
   operator wrote by hand through the API is never pruned by a console edit.

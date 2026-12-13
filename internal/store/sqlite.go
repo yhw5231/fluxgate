@@ -215,7 +215,7 @@ var upstreamSchemaDDL = []string{
 	`CREATE TABLE IF NOT EXISTS sites (
 		id INTEGER PRIMARY KEY, name TEXT NOT NULL, url TEXT NOT NULL, platform TEXT NOT NULL,
 		proxy_url TEXT, use_system_proxy INTEGER DEFAULT 0, custom_headers TEXT,
-		client_profile TEXT, upstream_api TEXT, pool_id INTEGER,
+		client_profile TEXT, upstream_api TEXT, pool_id INTEGER, auto_sync_models INTEGER NOT NULL DEFAULT 0,
 		status TEXT DEFAULT 'active', global_weight REAL DEFAULT 1, forced_upstream_endpoint TEXT
 	)`,
 	`CREATE TABLE IF NOT EXISTS accounts (
@@ -314,6 +314,10 @@ func (s *SQLiteStore) EnsureUpstreamSchema(ctx context.Context) error {
 	// kind. A database created before it existed serves the callers' own protocol
 	// on every line, which is what an empty value says.
 	if err := s.addColumnIfMissing(ctx, "sites", "upstream_api", "TEXT"); err != nil {
+		return err
+	}
+	// Existing upstreams keep their operator-selected models until opted in.
+	if err := s.addColumnIfMissing(ctx, "sites", "auto_sync_models", "INTEGER NOT NULL DEFAULT 0"); err != nil {
 		return err
 	}
 	// The internal-provider pins are the gateway's own table, but they are read

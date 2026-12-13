@@ -190,6 +190,7 @@ var upstreamResource = Resource{
 		// A turn limit belongs to the upstream because different providers and client
 		// protocols may need different request-history caps. Zero disables it.
 		{Name: "max_conversation_turns", Kind: KindInt, Synthetic: true, Validate: validateMaxConversationTurns},
+		{Name: "auto_sync_models", Kind: KindBool},
 		{Name: "models", Kind: KindJSONArray, Synthetic: true, MaxLength: 65536, Validate: validateStringList},
 		{Name: "model_mapping", Kind: KindJSONObject, Synthetic: true, MaxLength: 32768, Validate: validateModelMapping},
 	},
@@ -487,7 +488,7 @@ func replaceUpstreamModels(ctx context.Context, tx *sql.Tx, accountID int64, raw
 	for _, model := range models {
 		exposed := modelIdentity(model)
 		selected[exposed] = struct{}{}
-		routeID, created, err := findOrCreateRoute(ctx, tx, exposed)
+		routeID, created, err := findOrCreateRoute(ctx, tx, exposed, managed)
 		if err != nil {
 			return err
 		}
@@ -512,25 +513,33 @@ func replaceUpstreamModels(ctx context.Context, tx *sql.Tx, accountID int64, raw
 		if _, keep := selected[route.Model]; keep {
 			continue
 		}
-		if err := dropUpstreamChannels(ctx, tx, routeID, accountID); err != nil {
+		if err := removeUpstreamModel(ctx, tx, routeID, accountID, managed); err != nil {
 			return err
 		}
-		if _, owned := managed[routeID]; !owned {
-			continue
-		}
-		empty, err := routeHasNoChannels(ctx, tx, routeID)
-		if err != nil {
-			return err
-		}
-		if !empty {
-			continue
-		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM token_routes WHERE id = ?`, routeID); err != nil {
-			return fmt.Errorf("delete empty route: %w", err)
-		}
-		delete(managed, routeID)
 	}
 	return saveManagedRoutes(ctx, tx, managed)
+}
+
+func removeUpstreamModel(ctx context.Context, tx *sql.Tx, routeID, accountID int64, managed map[int64]struct{}) error {
+	if err := dropUpstreamChannels(ctx, tx, routeID, accountID); err != nil {
+		return err
+	}
+	if _, owned := managed[routeID]; !owned {
+		return nil
+	}
+	empty, err := routeHasNoChannels(ctx, tx, routeID)
+	if err != nil || !empty {
+		return err
+	}
+	// A deleted route id may later be reused by a different model.
+	if _, err := tx.ExecContext(ctx, `DELETE FROM route_group_sources WHERE source_route_id = ?`, routeID); err != nil {
+		return fmt.Errorf("remove group source: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM token_routes WHERE id = ?`, routeID); err != nil {
+		return fmt.Errorf("delete empty route: %w", err)
+	}
+	delete(managed, routeID)
+	return nil
 }
 
 // writeUpstreamChannels replaces this account's channels on one route. The
@@ -664,11 +673,7 @@ func upstreamKeyModeOfRoutes(served map[int64]upstreamRoute) string {
 // no route serves that name yet. A managed route is preferred over a hand-made
 // one so the console keeps editing the route it owns, and the report says
 // whether this call is what created the route.
-func findOrCreateRoute(ctx context.Context, tx *sql.Tx, model string) (int64, bool, error) {
-	managed, err := managedRoutes(ctx, tx)
-	if err != nil {
-		return 0, false, err
-	}
+func findOrCreateRoute(ctx context.Context, tx *sql.Tx, model string, managed map[int64]struct{}) (int64, bool, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT id FROM token_routes
 		WHERE model_pattern = ? AND COALESCE(route_mode, ?) <> ?
 		ORDER BY id`, model, "pattern", "explicit_group")
@@ -1396,6 +1401,112 @@ func (s *SQLiteStore) UpstreamKey(ctx context.Context, id int64) (string, error)
 	return keys[0].Value, nil
 }
 
+// SyncUpstreamModels applies an automatic model reconciliation only while the
+// upstream is still active and opted in. The check and the synthetic route
+// update share one transaction, so a slow listing cannot write back after an
+// operator turns synchronization off or changes the upstream configuration.
+// It returns false when the current row no longer permits the write or already
+// contains the requested selection.
+func (s *SQLiteStore) SyncUpstreamModels(ctx context.Context, id int64, models []string, mapping map[string]string) (bool, error) {
+	if id <= 0 {
+		return false, fmt.Errorf("%w: upstreams %d", ErrResourceNotFound, id)
+	}
+	provided, err := upstreamResource.providedFields(map[string]any{
+		"models":        models,
+		"model_mapping": mapping,
+	})
+	if err != nil {
+		return false, err
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, fmt.Errorf("begin automatic model sync: %w", err)
+	}
+	defer tx.Rollback()
+
+	existing, err := loadResourceRow(ctx, tx, upstreamResource, id)
+	if err != nil {
+		return false, err
+	}
+	active, _ := existing["status"].(string)
+	if enabled, _ := existing["auto_sync_models"].(bool); !enabled || strings.TrimSpace(active) != "active" {
+		return false, nil
+	}
+
+	if err := decorateRows(ctx, upstreamResource, tx, []map[string]any{existing}); err != nil {
+		return false, err
+	}
+	currentModels, err := decodeStringArray(existing["models"])
+	if err != nil {
+		return false, fmt.Errorf("read current upstream models: %w", err)
+	}
+	currentMapping, err := decodeStringMap(existing["model_mapping"])
+	if err != nil {
+		return false, fmt.Errorf("read current upstream model mapping: %w", err)
+	}
+	requestedModels, err := decodeStringArray(provided["models"])
+	if err != nil {
+		return false, err
+	}
+	requestedMapping, err := decodeStringMap(provided["model_mapping"])
+	if err != nil {
+		return false, err
+	}
+	if equalStringList(currentModels, requestedModels) && equalStringMap(currentMapping, requestedMapping) {
+		return false, nil
+	}
+
+	row := mergeRow(existing, provided)
+	if err := upstreamResource.checkRequired(row); err != nil {
+		return false, err
+	}
+	if err := upstreamResource.checkRow(ctx, tx, id, row); err != nil {
+		return false, err
+	}
+	if err := upstreamResource.applySynthetic(ctx, tx, id, provided); err != nil {
+		return false, err
+	}
+	if _, err := loadResourceRow(ctx, tx, upstreamResource, id); err != nil {
+		return false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return false, fmt.Errorf("commit automatic model sync: %w", err)
+	}
+	return true, nil
+}
+
+func equalStringList(left, right []string) bool {
+	left = append([]string(nil), left...)
+	right = append([]string(nil), right...)
+	sort.Strings(left)
+	sort.Strings(right)
+	if len(left) != len(right) {
+		return false
+	}
+	for index := range left {
+		if strings.TrimSpace(left[index]) != strings.TrimSpace(right[index]) {
+			return false
+		}
+	}
+	return true
+}
+
+func equalStringMap(left, right map[string]string) bool {
+	if len(left) != len(right) {
+		return false
+	}
+	for key, value := range left {
+		if strings.TrimSpace(value) != strings.TrimSpace(right[key]) {
+			return false
+		}
+	}
+	return true
+}
+
 // UpstreamDraft returns the values needed to create a copy of one upstream: its
 // own columns, the fields it assembles from its account and routes (the models,
 // the model mapping, the priority, the key and cooldown modes, the concurrency
@@ -1611,6 +1722,8 @@ func upstreamChannelCredentials(ctx context.Context, db queryer, accountID int64
 // upstreamRoute is one route an upstream serves.
 type upstreamRoute struct {
 	RouteID     int64
+	Pattern     string
+	Mode        string
 	Model       string
 	SourceModel string
 	Strategy    string
@@ -1620,7 +1733,7 @@ type upstreamRoute struct {
 // route that exposes them.
 func upstreamServedRoutes(ctx context.Context, db queryer, accountID int64) (map[int64]upstreamRoute, error) {
 	rows, err := db.QueryContext(ctx, `SELECT rc.route_id, COALESCE(r.model_pattern, ''), COALESCE(r.display_name, ''),
-			COALESCE(rc.source_model, ''), COALESCE(r.routing_strategy, 'weighted')
+			COALESCE(rc.source_model, ''), COALESCE(r.routing_strategy, 'weighted'), COALESCE(r.route_mode, 'pattern')
 		FROM route_channels rc
 		JOIN token_routes r ON r.id = rc.route_id
 		WHERE rc.account_id = ?
@@ -1632,13 +1745,13 @@ func upstreamServedRoutes(ctx context.Context, db queryer, accountID int64) (map
 	served := map[int64]upstreamRoute{}
 	for rows.Next() {
 		var route upstreamRoute
-		var pattern, displayName string
-		if err := rows.Scan(&route.RouteID, &pattern, &displayName, &route.SourceModel, &route.Strategy); err != nil {
+		var displayName string
+		if err := rows.Scan(&route.RouteID, &route.Pattern, &displayName, &route.SourceModel, &route.Strategy, &route.Mode); err != nil {
 			return nil, fmt.Errorf("scan upstream route: %w", err)
 		}
 		route.Model = strings.TrimSpace(displayName)
 		if route.Model == "" {
-			route.Model = strings.TrimSpace(pattern)
+			route.Model = strings.TrimSpace(route.Pattern)
 		}
 		served[route.RouteID] = route
 	}

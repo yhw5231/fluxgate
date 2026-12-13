@@ -69,6 +69,9 @@ type Server struct {
 	// Prober asks an upstream for its model list. When nil, a default client with
 	// the gateway's own timeouts is used.
 	Prober UpstreamProber
+	// OnUpstreamChanged is called after a successful upstream write. The gateway
+	// uses it to request an immediate automatic model-list refresh.
+	OnUpstreamChanged func(context.Context, int64)
 	// PolicyDefaults is the runtime policy the environment configured. A console
 	// write overrides individual values of it; it is also what a cleared override
 	// returns to.
@@ -121,6 +124,9 @@ type Server struct {
 	// configMu guards the snapshot fields above, which the console replaces
 	// while request handlers read them.
 	configMu sync.RWMutex
+	// reloadMu serializes database reloads so a slower reload cannot publish an
+	// older snapshot after a newer console or background write.
+	reloadMu sync.Mutex
 
 	// loginLimiter throttles console sign-in attempts per client address. It is
 	// created on first use so a Server assembled by tests needs no constructor.

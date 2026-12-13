@@ -20,6 +20,7 @@ import (
 	"github.com/yhw5231/fluxgate/internal/concurrency"
 	"github.com/yhw5231/fluxgate/internal/config"
 	"github.com/yhw5231/fluxgate/internal/domain"
+	"github.com/yhw5231/fluxgate/internal/modelsync"
 	"github.com/yhw5231/fluxgate/internal/policy"
 	"github.com/yhw5231/fluxgate/internal/probe"
 	"github.com/yhw5231/fluxgate/internal/proxy"
@@ -345,6 +346,15 @@ func run(parent context.Context, logger *slog.Logger) error {
 		Logger:              logger,
 		StartedAt:           time.Now().UTC(),
 	}
+	modelSync := modelsync.NewService()
+	modelSync.Store = persistentStore
+	modelSync.Prober = gatewayAPI.Prober
+	modelSync.Logger = logger
+	modelSync.Reload = gatewayAPI.ReloadConfiguration
+	modelSync.SetInterval(time.Duration(runtime.ModelSyncIntervalMinutes) * time.Minute)
+	modelSync.SetDefaultProxyURL(proxyConfiguration(configuration).Default)
+	gatewayAPI.OnUpstreamChanged = func(context.Context, int64) { modelSync.Trigger() }
+
 	gatewayAPI.SetConfiguration(configuration)
 	// A probe is a request the gateway made on its own, so the request log keeps it
 	// beside the traffic it stands in for: an operator hunting a broken account
@@ -360,7 +370,10 @@ func run(parent context.Context, logger *slog.Logger) error {
 		}
 		applyRequestTimeout(&updated, applied.RequestTimeout)
 		selector.SetRoutes(updated.Routes)
-		proxyResolver.SetConfig(proxyConfiguration(updated))
+		proxyConfig := proxyConfiguration(updated)
+		proxyResolver.SetConfig(proxyConfig)
+		modelSync.SetInterval(time.Duration(applied.ModelSyncIntervalMinutes) * time.Minute)
+		modelSync.SetDefaultProxyURL(proxyConfig.Default)
 		lines.Set(updated)
 		poolBindings.Set(updated)
 		engine.SetPolicy(proxy.DispatchPolicy{Retry: applied.Retry, Failover: applied.Failover})
@@ -378,6 +391,8 @@ func run(parent context.Context, logger *slog.Logger) error {
 	// the lines nobody has used.
 	probeService.Start(parent)
 	defer probeService.Stop()
+	modelSync.Start(parent)
+	defer modelSync.Stop()
 
 	httpServer := &http.Server{
 		Addr:              cfg.Address,

@@ -148,6 +148,9 @@ func (s *Server) handleConfigurationCreate(w http.ResponseWriter, r *http.Reques
 		body["generated"] = map[string]any{"key": minted}
 	}
 	s.respondWithWrite(w, r, http.StatusCreated, body)
+	if resource == "upstreams" {
+		s.notifyUpstreamChanged(r.Context(), rowID(row))
+	}
 }
 
 // handleConfigurationUpdate applies the fields a request carries to one row.
@@ -176,6 +179,9 @@ func (s *Server) handleConfigurationUpdate(w http.ResponseWriter, r *http.Reques
 	}
 	s.logConfigurationChange(r, "console_configuration_updated", resource, id)
 	s.respondWithWrite(w, r, http.StatusOK, map[string]any{"row": maskRow(row, resource)})
+	if resource == "upstreams" {
+		s.notifyUpstreamChanged(r.Context(), id)
+	}
 }
 
 // handleConfigurationUpstreamDuplicate creates a second upstream from an existing
@@ -220,6 +226,7 @@ func (s *Server) handleConfigurationUpstreamDuplicate(w http.ResponseWriter, r *
 	}
 	s.logConfigurationChange(r, "console_configuration_duplicated", "upstreams", rowID(row))
 	s.respondWithWrite(w, r, http.StatusCreated, map[string]any{"row": maskRow(row, "upstreams")})
+	s.notifyUpstreamChanged(r.Context(), rowID(row))
 }
 
 // handleConfigurationDelete removes one row, refusing while other configuration
@@ -362,7 +369,7 @@ func configurationResource(w http.ResponseWriter, r *http.Request) (string, bool
 // is reported as such rather than as a failed write, because the change is on
 // disk and only the running process is behind.
 func (s *Server) respondWithWrite(w http.ResponseWriter, r *http.Request, status int, body map[string]any) {
-	if err := s.reloadConfiguration(r.Context()); err != nil {
+	if err := s.ReloadConfiguration(r.Context()); err != nil {
 		if s.Logger != nil {
 			s.Logger.Error("console_configuration_reload_failed", "error", err.Error())
 		}
@@ -636,10 +643,18 @@ func sameOriginRequest(r *http.Request) bool {
 	return strings.EqualFold(parsed.Host, r.Host)
 }
 
-// reloadConfiguration re-reads the configuration database and installs the
+func (s *Server) notifyUpstreamChanged(ctx context.Context, id int64) {
+	if s.OnUpstreamChanged != nil && id > 0 {
+		s.OnUpstreamChanged(ctx, id)
+	}
+}
+
+// ReloadConfiguration re-reads the configuration database and installs the
 // result in the running gateway, so a write takes effect for the next proxied
 // request instead of at the next restart.
-func (s *Server) reloadConfiguration(ctx context.Context) error {
+func (s *Server) ReloadConfiguration(ctx context.Context) error {
+	s.reloadMu.Lock()
+	defer s.reloadMu.Unlock()
 	if s.ConfigStore == nil {
 		return nil
 	}
@@ -647,10 +662,10 @@ func (s *Server) reloadConfiguration(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	s.SetConfiguration(configuration)
 	if s.Applier != nil {
 		s.Applier(configuration)
 	}
+	s.SetConfiguration(configuration)
 	return nil
 }
 

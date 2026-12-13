@@ -123,7 +123,7 @@ func (s *Server) handlePinProbe(w http.ResponseWriter, r *http.Request) {
 	// The reload republishes the configuration so the gateway picks up the pipeline
 	// the probe just wrote, without waiting for the next console write.
 	if saved {
-		if err := s.reloadConfiguration(r.Context()); err != nil {
+		if err := s.ReloadConfiguration(r.Context()); err != nil {
 			s.logger().Warn("pin_probe_reload_failed", "error", err.Error())
 		}
 	}
