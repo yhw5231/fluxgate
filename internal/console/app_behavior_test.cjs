@@ -206,7 +206,7 @@ async function testClientVersions() {
   requests.at(-1).respond(200, snapshot('2.3.5'));
   await retry;
   assert.match(effects.notices.at(-1), /2 \/ 2/);
-  assert.match(ui.els.profilesMeta.textContent, /每小时自动检查/);
+  assert.match(ui.els.profilesMeta.textContent, /每日自动检查/);
   assert.match(ui.els.profilesBody.textContent, /2\.3\.5参考 omp/);
   assert.match(ui.els.profilesBody.textContent, /X-Fluxgate-Release-Referenceomp\/2\.3\.5/);
   assert.doesNotMatch(ui.els.profilesBody.textContent, /上次结果/);

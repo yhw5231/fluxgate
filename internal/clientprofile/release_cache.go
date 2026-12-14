@@ -10,12 +10,16 @@ import (
 // console settings, but a cache update should never cause a routing reload.
 const ReleaseCacheKey = "gateway.client_release_cache"
 
+const automaticInterval = 24 * time.Hour
+
 type savedRelease struct {
-	Version   string `json:"version"`
-	FetchedAt string `json:"fetched_at"`
+	Version   string `json:"version,omitempty"`
+	FetchedAt string `json:"fetched_at,omitempty"`
+	CheckedAt string `json:"checked_at,omitempty"`
+	Error     string `json:"error,omitempty"`
 }
 
-// Restore loads last successes once at startup. A URL is only a lookup key:
+// Restore loads the last attempt and last success. A URL is only a lookup key:
 // persisted data can never add a source or change the request destination.
 func (r *Releases) Restore(data string) {
 	var saved map[string]savedRelease
@@ -30,14 +34,24 @@ func (r *Releases) Restore(data string) {
 	}
 	for _, source := range releaseSources {
 		entry, ok := saved[source.url]
-		if !ok || !validReleaseVersion(entry.Version) {
+		if !ok {
 			continue
 		}
-		at, err := time.Parse(time.RFC3339, entry.FetchedAt)
-		if err != nil || at.IsZero() || at.After(now) {
-			continue
+		var info Release
+		// Older caches only recorded successful fetches.
+		fetched, err := time.Parse(time.RFC3339, entry.FetchedAt)
+		if validReleaseVersion(entry.Version) && err == nil && !fetched.IsZero() && !fetched.After(now) {
+			info = Release{Version: entry.Version, CheckedAt: entry.FetchedAt, FetchedAt: entry.FetchedAt}
 		}
-		r.cache[source.url] = Release{Version: entry.Version, CheckedAt: entry.FetchedAt, FetchedAt: entry.FetchedAt}
+		if entry.Error != "" {
+			checked, err := time.Parse(time.RFC3339, entry.CheckedAt)
+			if err == nil && !checked.IsZero() && !checked.After(now) && (info.Version == "" || !checked.Before(fetched)) {
+				info.CheckedAt, info.Error = entry.CheckedAt, entry.Error
+			}
+		}
+		if info.CheckedAt != "" {
+			r.cache[source.url] = info
+		}
 	}
 }
 
@@ -47,8 +61,9 @@ func (r *Releases) save(ctx context.Context) error {
 	r.mu.Lock()
 	saved := make(map[string]savedRelease, len(r.cache))
 	for url, entry := range r.cache {
-		if entry.Version != "" {
-			saved[url] = savedRelease{Version: entry.Version, FetchedAt: entry.FetchedAt}
+		saved[url] = savedRelease{
+			Version: entry.Version, FetchedAt: entry.FetchedAt,
+			CheckedAt: entry.CheckedAt, Error: entry.Error,
 		}
 	}
 	r.mu.Unlock()
@@ -62,8 +77,22 @@ func (r *Releases) save(ctx context.Context) error {
 	return r.Store.PutSettings(ctx, map[string]string{ReleaseCacheKey: string(data)})
 }
 
-// SetAutomatic is safe to call on each configuration reload. A newly enabled
-// schedule checks immediately, then once per hour. Manual checks share its TTL.
+// Every check covers the whole catalog. Count manual checks and failed attempts
+// toward the daily interval, including after a restart or policy change.
+func (r *Releases) automaticDelay(now time.Time) time.Duration {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var delay time.Duration
+	for _, entry := range r.cache {
+		checked, err := time.Parse(time.RFC3339, entry.CheckedAt)
+		if err == nil && !checked.After(now) {
+			delay = max(delay, automaticInterval-now.Sub(checked))
+		}
+	}
+	return delay
+}
+
+// SetAutomatic is safe to call on each configuration reload.
 func (r *Releases) SetAutomatic(parent context.Context, enabled bool) {
 	r.scheduleMu.Lock()
 	defer r.scheduleMu.Unlock()
@@ -80,19 +109,19 @@ func (r *Releases) SetAutomatic(parent context.Context, enabled bool) {
 	r.stop = func() { cancel(); <-done }
 	go func() {
 		defer close(done)
-		ticker := time.NewTicker(time.Hour)
-		defer ticker.Stop()
-		r.run(ctx, ticker.C)
-	}()
-}
-
-func (r *Releases) run(ctx context.Context, ticks <-chan time.Time) {
-	for {
-		r.Refresh(ctx)
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticks:
+		for ctx.Err() == nil {
+			// A manual check while the timer sleeps can move the deadline.
+			if delay := r.automaticDelay(time.Now()); delay > 0 {
+				timer := time.NewTimer(delay)
+				select {
+				case <-ctx.Done():
+					timer.Stop()
+					return
+				case <-timer.C:
+					continue
+				}
+			}
+			r.Refresh(ctx)
 		}
-	}
+	}()
 }

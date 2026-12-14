@@ -102,8 +102,8 @@
     调用 `POST /management/client-profiles/versions`，同时返回 `client_profiles` 和 `client_versions`。
     开启自动检查后，客户端指纹页通过同一路径的 `GET` 读取缓存，离开页面时停止轮询。
     「设置 → 运行策略 → 客户端版本」可开启自动检查（`gateway.client_releases.automatic`，默认关闭）。
-    启用时和启用后的每次启动都会立即检查，之后每小时检查一次。手动和自动检查共用 15 分钟缓存，
-    失败 1 分钟后可重试。上次成功的结果保存在 SQLite，断网或重启后仍可用。
+    没有检查记录时立即检查，此后距上次联网检查满 24 小时再自动检查。手动联网检查和失败的尝试也计入。
+    SQLite 保存最近一次检查和上次成功的版本，重启或重新启用后沿用原计划。手动检查复用 15 分钟内的成功结果，失败 1 分钟后可手动重试。
     查询使用网关进程的代理环境变量。读取配置和转发不触发外网查询，已有渠道发布新版无需重新编译或重启。
   - 「在线参考渠道」（`gateway.client_releases.reference`，默认 `none`）对所有选择「Fluxgate 统一版本」
     的上游生效。获取成功后用 `X-Fluxgate-Release-Reference` 发送 `渠道ID/版本号`，未成功时省略。

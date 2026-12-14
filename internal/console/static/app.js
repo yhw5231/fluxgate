@@ -3766,7 +3766,7 @@
     els.profilesBody.textContent = '';
     var policy = (state.configuration && state.configuration.policy) || {};
     var automatic = policy['gateway.client_releases.automatic'];
-    els.profilesMeta.textContent = catalog.length ? catalog.length + ' 个预设 · ' + (automatic ? '每小时自动检查' : '手动检查') : '';
+    els.profilesMeta.textContent = catalog.length ? catalog.length + ' 个预设 · ' + (automatic ? '每日自动检查' : '手动检查') : '';
     if (catalog.length === 0) {
       els.profilesEmpty.hidden = false;
       return;
@@ -5981,7 +5981,7 @@
     },
     client_releases: {
       title: '客户端版本',
-      help: '启用后立即检查所有客户端发布渠道，之后每小时检查一次。检查结果保存在本地数据库，查询失败或网关重启时沿用上次成功的版本。'
+      help: '没有检查记录时立即检查。每次联网检查后，网关会等待 24 小时再自动检查，包括手动发起和查询失败的情况。重启后沿用原计划，查询失败时保留上次成功的版本。'
     },
     model_sync: {
       title: '模型同步',

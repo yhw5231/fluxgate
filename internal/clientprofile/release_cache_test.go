@@ -131,6 +131,58 @@ func (w releaseWrites) PutSettings(ctx context.Context, values map[string]string
 	}
 }
 
+func TestDailyReleaseSchedule(t *testing.T) {
+	var r Releases
+	now := time.Now().UTC().Truncate(time.Second)
+	if delay := r.automaticDelay(now); delay != 0 {
+		t.Fatalf("first check delayed by %v", delay)
+	}
+	// Existing databases have only fetched_at. Use the most recent check
+	// across the batch, even if another source has an older result.
+	data, err := json.Marshal(map[string]savedRelease{
+		releaseSources["omp"].url:   {Version: "2.0.0", FetchedAt: now.Add(-time.Hour).Format(time.RFC3339)},
+		releaseSources["codex"].url: {Version: "1.0.0", FetchedAt: now.Add(-48 * time.Hour).Format(time.RFC3339)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Restore(string(data))
+	for _, test := range []struct{ elapsed, want time.Duration }{
+		{0, 23 * time.Hour},
+		{23*time.Hour - time.Second, time.Second},
+		{23 * time.Hour, 0},
+		{24 * time.Hour, 0},
+	} {
+		if got := r.automaticDelay(now.Add(test.elapsed)); got != test.want {
+			t.Errorf("after %v: delay = %v, want %v", test.elapsed, got, test.want)
+		}
+	}
+}
+
+func TestDailyReleaseScheduleSurvivesFailureAndRestart(t *testing.T) {
+	writes := make(releaseWrites, 1)
+	r := Releases{Store: writes, Transport: releaseTransport(func(*http.Request) (*http.Response, error) {
+		return releaseResponse(http.StatusServiceUnavailable, ""), nil
+	})}
+	previous := time.Now().UTC().Add(-48 * time.Hour).Format(time.RFC3339)
+	r.cache = map[string]Release{releaseSources["omp"].url: {Version: "1.0.0", FetchedAt: previous, CheckedAt: previous}}
+	r.Refresh(context.Background())
+	var restarted Releases
+	select {
+	case saved := <-writes:
+		restarted.Restore(saved)
+	default:
+		t.Fatal("failed attempts were not saved")
+	}
+	got := restarted.Snapshot()
+	if got["omp"].Version != "1.0.0" || got["omp"].FetchedAt != previous || got["omp"].Error != "HTTP 503" || got["cursor"].Error != "HTTP 503" {
+		t.Fatalf("bad restored failures: %+v and %+v", got["omp"], got["cursor"])
+	}
+	if delay := restarted.automaticDelay(time.Now()); delay < 23*time.Hour || delay > 24*time.Hour {
+		t.Fatalf("failed check did not defer the next automatic check: %v", delay)
+	}
+}
+
 func TestScheduledRefreshPicksUpNewRelease(t *testing.T) {
 	writes := make(releaseWrites)
 	var calls atomic.Int32
@@ -141,26 +193,26 @@ func TestScheduledRefreshPicksUpNewRelease(t *testing.T) {
 		return releaseResponse(200, `{"version":"1.0.0"}`), nil
 	})}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	done := make(chan struct{})
-	ticks := make(chan time.Time)
-	go func() { defer close(done); r.run(ctx, ticks) }()
-	defer func() { cancel(); <-done }()
+	defer cancel()
+	defer r.SetAutomatic(ctx, false)
 	for i, want := range []string{"1.0.0", "2.0.0"} {
+		var due time.Time
 		if i > 0 {
-			r.mu.Lock()
-			url := releaseSources["omp"].url
-			entry := r.cache[url]
-			entry.CheckedAt = time.Now().Add(-time.Hour).Format(time.RFC3339)
-			r.cache[url] = entry
-			r.mu.Unlock()
-			select {
-			case ticks <- time.Now():
-			case <-ctx.Done():
-				t.Fatal("scheduler did not accept tick")
+			// Let the timer expire shortly after re-enabling the schedule.
+			due = time.Now().UTC().Add(50 * time.Millisecond)
+			last := due.Add(-24 * time.Hour).Format(time.RFC3339Nano)
+			for url, entry := range r.cache {
+				entry.CheckedAt = last
+				r.cache[url] = entry
 			}
 		}
+		r.SetAutomatic(ctx, true)
 		select {
 		case saved := <-writes:
+			if time.Now().Before(due) {
+				t.Fatal("re-enabling automatic checks bypassed the daily deadline")
+			}
+			r.SetAutomatic(ctx, false)
 			var restarted Releases
 			restarted.Restore(saved)
 			if got := restarted.Snapshot()["omp"].Version; got != want {

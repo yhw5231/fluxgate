@@ -7,7 +7,7 @@ was merged into Fluxgate. UniGate's account-facing capabilities now live in this
 gateway's own architecture and console rather than beside it:
 
 - **Client profiles** — the gateway's own build identity, 23 header presets and
-  five pass-through profiles, with manual or hourly release checks for 28 channels.
+  five pass-through profiles, with manual or daily release checks for 28 channels.
 - **Usage accounting** — what each served request cost in prompt and completion
   tokens, summed by model, upstream, and client key.
 - **Account health probes** — a small arithmetic question sent through a line's own
@@ -454,9 +454,10 @@ upstreams:
   session and request IDs. The version identifies the running gateway build.
 - **Check client releases.** In 设置 → 客户端指纹 choose 检查最新版本 for an
   on-demand check. For unattended updates, enable 自动检查客户端版本 in
-  设置 → 运行策略 → 客户端版本. Fluxgate checks as soon as the schedule starts,
-  then hourly. Expand a row to see its source, last check, last success and any
-  failure. The last successful releases are saved in SQLite across restarts.
+  设置 → 运行策略 → 客户端版本. With no prior check, Fluxgate checks immediately.
+  The next automatic check runs 24 hours after the last network check, including
+  manual checks and failed attempts. SQLite preserves this schedule and the last
+  successful releases across restarts. Expand a row to see the source and results.
   New releases on existing channels need no gateway rebuild or restart.
   Checks use fixed public HTTPS sources, including npm, GitHub, extension
   manifests and vendor feeds. Codex CLI and TUI share a release, Desktop tracks
@@ -803,9 +804,10 @@ a check and returns the same fields. Both require management credentials.
 Each release entry includes `source` and, when available, `version`, `checked_at`,
 `fetched_at` and `error`.
 A failed check retains the last successful version and its `fetched_at` time.
-Manual and scheduled checks share a 15-minute cache per source. After an error,
-the source can be checked again in one minute. Concurrent checks share the same
-work. Configuration reads and forwarded requests never contact release registries.
+Manual checks reuse successful results for 15 minutes and can retry failures
+after one minute. Cache hits leave the daily schedule unchanged. Concurrent checks
+share the same work. Configuration reads and forwarded requests never contact
+release registries.
 Release requests use the gateway process's `HTTPS_PROXY` and `NO_PROXY` settings
 where applicable.
 
