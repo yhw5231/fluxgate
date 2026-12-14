@@ -257,3 +257,21 @@ func TestMonthlyTrafficLimitsApplyRoundTripAndCanBeCleared(t *testing.T) {
 		t.Fatal("Apply() accepted a negative traffic limit")
 	}
 }
+
+func TestClientReleasePolicy(t *testing.T) {
+	base := Default()
+	if base.ClientReleaseAutomatic || base.ClientReleaseReference != "none" {
+		t.Fatal("checking or sending a reference should require opt-in")
+	}
+	applied, warnings := FromSettings(map[string]string{
+		KeyClientReleaseAutomatic: "true", KeyClientReleaseReference: "omp", "gateway.client_release_cache": "{}",
+	}, base)
+	if len(warnings) != 0 || !applied.ClientReleaseAutomatic || applied.ClientReleaseReference != "omp" {
+		t.Fatalf("could not apply release settings: %+v %v", applied, warnings)
+	}
+	for _, value := range []string{"fluxgate", "http://invalid.example", "unknown"} {
+		if _, _, err := Apply(applied, KeyClientReleaseReference, value); err == nil {
+			t.Errorf("accepted unknown release channel %q", value)
+		}
+	}
+}

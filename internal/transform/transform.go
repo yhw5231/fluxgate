@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/yhw5231/fluxgate/internal/clientprofile"
 	"github.com/yhw5231/fluxgate/internal/domain"
 	"github.com/yhw5231/fluxgate/internal/protocol"
 )
@@ -21,6 +22,17 @@ import (
 // client named none — which is the shape every proxy endpoint reads.
 func ApplyHeaders(source http.Header, rules domain.TransformRules, apiKey, contentType string) http.Header {
 	return ApplyHeadersWithProfile(source, nil, rules, apiKey, contentType)
+}
+
+// ApplyClientHeaders resolves the upstream's profile for a forward or probe.
+// The gateway identity is fixed after the ordinary per-upstream rules have run.
+func ApplyClientHeaders(releases *clientprofile.Releases, source http.Header, id string, rules domain.TransformRules, apiKey, contentType string) http.Header {
+	if clientprofile.IsGateway(id) {
+		headers := ApplyHeaders(source, rules, apiKey, contentType)
+		releases.SetGatewayHeaders(headers)
+		return headers
+	}
+	return ApplyHeadersWithProfile(source, clientprofile.ForwardHeaders(id, source), rules, apiKey, contentType)
 }
 
 // ApplyHeadersWithProfile is ApplyHeaders with a client fingerprint preset.

@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/yhw5231/fluxgate/internal/breaker"
+	"github.com/yhw5231/fluxgate/internal/clientprofile"
 	"github.com/yhw5231/fluxgate/internal/domain"
 )
 
@@ -59,6 +60,9 @@ const (
 	KeyProbeConcurrency = "gateway.probe.concurrency"
 	KeyProbeKeep        = "gateway.probe.keep"
 
+	KeyClientReleaseAutomatic = "gateway.client_releases.automatic"
+	KeyClientReleaseReference = "gateway.client_releases.reference"
+
 	KeyModelSyncIntervalMinutes     = "gateway.model_sync.interval_minutes"
 	DefaultModelSyncIntervalMinutes = 30
 	maxModelSyncIntervalMinutes     = 7 * 24 * 60
@@ -90,15 +94,16 @@ const (
 
 // Sections group the fields the way the console presents them.
 const (
-	SectionRequest      = "request"
-	SectionFailover     = "failover"
-	SectionRetry        = "retry"
-	SectionBreaker      = "breaker"
-	SectionRequestLog   = "request_log"
-	SectionUsage        = "usage"
-	SectionProbe        = "probe"
-	SectionModelSync    = "model_sync"
-	SectionTrafficLimit = "traffic_limit"
+	SectionRequest        = "request"
+	SectionFailover       = "failover"
+	SectionRetry          = "retry"
+	SectionBreaker        = "breaker"
+	SectionRequestLog     = "request_log"
+	SectionUsage          = "usage"
+	SectionProbe          = "probe"
+	SectionClientReleases = "client_releases"
+	SectionModelSync      = "model_sync"
+	SectionTrafficLimit   = "traffic_limit"
 )
 
 // Field describes one editable policy value.
@@ -152,6 +157,8 @@ func Fields() []Field {
 		{Key: KeyProbeIdleSeconds, Section: SectionProbe, Kind: KindInt, Unit: "s", Min: number(0), Max: number(float64(maxProbeIdleSeconds))},
 		{Key: KeyProbeConcurrency, Section: SectionProbe, Kind: KindInt, Unit: "count", Min: number(1), Max: number(float64(maxProbeConcurrency))},
 		{Key: KeyProbeKeep, Section: SectionProbe, Kind: KindInt, Unit: "count", Min: number(1), Max: number(float64(maxProbeKeep))},
+		{Key: KeyClientReleaseAutomatic, Section: SectionClientReleases, Kind: KindBool},
+		{Key: KeyClientReleaseReference, Section: SectionClientReleases, Kind: KindChoice, Choices: append([]string{"none"}, clientprofile.ReleaseIDs()...)},
 		{Key: KeyModelSyncIntervalMinutes, Section: SectionModelSync, Kind: KindInt, Unit: "min", Min: number(1), Max: number(maxModelSyncIntervalMinutes)},
 	}
 }
@@ -167,6 +174,8 @@ type Policy struct {
 	TrafficLimit             TrafficLimitPolicy
 	Probe                    ProbePolicy
 	ModelSyncIntervalMinutes int
+	ClientReleaseAutomatic   bool
+	ClientReleaseReference   string
 }
 
 // TrafficLimitPolicy pauses public proxy endpoints after the gateway transfers
@@ -226,6 +235,7 @@ func Default() Policy {
 	return Policy{
 		RequestTimeout:           120 * time.Second,
 		ModelSyncIntervalMinutes: DefaultModelSyncIntervalMinutes,
+		ClientReleaseReference:   "none",
 		Retry: domain.RetryPolicy{
 			MaxAttempts:           defaultMaxAttempts,
 			MaxAttemptsPerChannel: defaultMaxAttemptsPerChannel,
@@ -316,6 +326,8 @@ func (p Policy) Values() map[string]any {
 		KeyProbeConcurrency:         int64(p.Probe.Concurrency),
 		KeyProbeKeep:                int64(p.Probe.Keep),
 		KeyModelSyncIntervalMinutes: int64(p.ModelSyncIntervalMinutes),
+		KeyClientReleaseAutomatic:   p.ClientReleaseAutomatic,
+		KeyClientReleaseReference:   p.ClientReleaseReference,
 	}
 }
 
@@ -712,15 +724,20 @@ func setValue(current Policy, key, text string) (Policy, error) {
 		case KeyTrafficMonthlyTotalBytes:
 			next.TrafficLimit.MonthlyTotalBytes = bytes
 		}
-	case KeyProbeEnabled, KeyProbeStartup:
+	case KeyClientReleaseReference:
+		next.ClientReleaseReference = text
+	case KeyProbeEnabled, KeyProbeStartup, KeyClientReleaseAutomatic:
 		flag, err := strconv.ParseBool(text)
 		if err != nil {
 			return current, err
 		}
-		if key == KeyProbeEnabled {
+		switch key {
+		case KeyProbeEnabled:
 			next.Probe.Enabled = flag
-		} else {
+		case KeyProbeStartup:
 			next.Probe.Startup = flag
+		case KeyClientReleaseAutomatic:
+			next.ClientReleaseAutomatic = flag
 		}
 	case KeyProbeIdleSeconds, KeyProbeConcurrency, KeyProbeKeep, KeyModelSyncIntervalMinutes:
 		number, err := strconv.Atoi(text)

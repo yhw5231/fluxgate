@@ -6,8 +6,8 @@ This repository is where the standalone **UniGate** gateway (formerly `cline2api
 was merged into Fluxgate. UniGate's account-facing capabilities now live in this
 gateway's own architecture and console rather than beside it:
 
-- **Client profiles** — 23 header presets and five pass-through profiles, with
-  on-demand checks for the latest release of each client.
+- **Client profiles** — the gateway's own build identity, 23 header presets and
+  five pass-through profiles, with manual or hourly release checks for 28 channels.
 - **Usage accounting** — what each served request cost in prompt and completion
   tokens, summed by model, upstream, and client key.
 - **Account health probes** — a small arithmetic question sent through a line's own
@@ -438,7 +438,7 @@ upstreams:
 - **Client profiles.** In 上游, clear 客户端指纹 to keep the caller's own client
   headers. The five pass-through entries (`codex-desktop`, `codex-tui`,
   `codex-vscode`, `omp`, `grok-cli`) also preserve these headers and identify a
-  release channel. The other 23 presets record a snapshot of header values and
+  release channel. Another 23 presets record a snapshot of header values and
   label their evidence 已核实 (verified), 部分核实 (partial), or 未核实 (unverified).
   When the selected profile matches a recognized native client such as Codex or
   OpenCode, forwarding preserves the client's version and session metadata. In
@@ -446,15 +446,29 @@ upstreams:
   2.x metadata. Explicit upstream header rules still take precedence, and the
   gateway applies the upstream credential separately. Client recognition does
   not authenticate a caller or change upstream access restrictions.
-- **Check client releases.** In 设置 → 客户端指纹 choose 检查最新版本. Each row
-  expands to show the source, last check, last success and any failure. Public
-  metadata comes from fixed HTTPS sources, including npm, GitHub, extension
-  manifests and vendor feeds. Versions vary by channel. Codex CLI and TUI share
-  a release, Desktop tracks macOS, and the VS Code extension may include preview
-  builds. Cursor tracks Windows stable, Trae tracks Windows x64 in China, and
-  WorkBuddy tracks WinGet. A check never changes preset values, installs software
-  or runs on the request path. If an upstream returns `client_not_allowed`, verify
-  the actual client's version and interaction mode, and check for header overrides.
+- **Use one gateway identity.** Choose 上游 → 客户端指纹 → Fluxgate 统一版本
+  (`fluxgate`) for each upstream that accepts the gateway's own identity. On
+  forwards, probes, model listing and scheduled model sync, Fluxgate sets
+  `User-Agent`, `Originator`, `X-Client-Name` and `X-Client-Version` after applying
+  custom rules. It removes conflicting client version headers while preserving
+  session and request IDs. The version identifies the running gateway build.
+- **Check client releases.** In 设置 → 客户端指纹 choose 检查最新版本 for an
+  on-demand check. For unattended updates, enable 自动检查客户端版本 in
+  设置 → 运行策略 → 客户端版本. Fluxgate checks as soon as the schedule starts,
+  then hourly. Expand a row to see its source, last check, last success and any
+  failure. The last successful releases are saved in SQLite across restarts.
+  New releases on existing channels need no gateway rebuild or restart.
+  Checks use fixed public HTTPS sources, including npm, GitHub, extension
+  manifests and vendor feeds. Codex CLI and TUI share a release, Desktop tracks
+  macOS, and the VS Code extension may include preview builds. Cursor tracks
+  Windows stable, Trae tracks Windows x64 in China, and WorkBuddy tracks WinGet.
+- **Send a release reference.** If an upstream supports it, select 在线参考渠道
+  in the same policy section. All upstreams using `fluxgate` then send
+  `X-Fluxgate-Release-Reference` as `<channel>/<version>` from the first successful
+  check onward. A new result takes effect on the next request. This is separate
+  from the actual gateway build and the other client presets. Checks do not install
+  software or update callers. For `client_not_allowed`, check the actual client's
+  version and interaction mode against the upstream's requirements.
 - **Models are picked, not typed.** 获取模型 asks the upstream itself for its model
   list, so the operator selects from what it really serves; a model can also be
   typed in by hand. A listing entry names one model: the name is read from the
@@ -745,6 +759,7 @@ Management endpoints:
 - `GET /management/status`
 - `GET /management/snapshot`
 - `GET /management/configuration`
+- `GET /management/client-profiles/versions`
 - `POST /management/client-profiles/versions`
 - `POST /management/configuration/{resource}`
 - `PUT /management/configuration/{resource}/{id}`
@@ -781,13 +796,24 @@ the gateway currently routes, the runtime policy with its field list, and the bu
 client fingerprint presets (`client_profiles`, each with its name, confidence, headers,
 and evidence) and cached releases (`client_versions`, keyed by profile ID).
 
-`POST /management/client-profiles/versions` accepts `{}` with management credentials
-and returns `client_versions`. Each entry has `source` and, when available, `version`,
-`checked_at`, `fetched_at` and `error`. A failed check retains the last known version
-and its `fetched_at` time. Results are held in process memory for 15 minutes before
-another check can update them, or one minute after an error. Concurrent checks share
-the same work. Configuration reads never contact public registries. Release requests
-use the gateway process's `HTTPS_PROXY` and `NO_PROXY` settings where applicable.
+`GET /management/client-profiles/versions` reads the cached `client_profiles` and
+`client_versions`. When automatic checks are enabled, the visible profile panel
+uses this read to display updates. `POST` to the same endpoint with `{}` requests
+a check and returns the same fields. Both require management credentials.
+Each release entry includes `source` and, when available, `version`, `checked_at`,
+`fetched_at` and `error`.
+A failed check retains the last successful version and its `fetched_at` time.
+Manual and scheduled checks share a 15-minute cache per source. After an error,
+the source can be checked again in one minute. Concurrent checks share the same
+work. Configuration reads and forwarded requests never contact release registries.
+Release requests use the gateway process's `HTTPS_PROXY` and `NO_PROXY` settings
+where applicable.
+
+`PUT /management/policy` accepts `gateway.client_releases.automatic` (default
+`false`) and `gateway.client_releases.reference` (default `none`, or a channel
+ID from `client_versions`). The two settings are independent. You can schedule
+checks for the console alone or send a reference from a manual check. The
+reference header is omitted when disabled or until a valid result is available.
 
 A successful configuration write answers with the stored
 row and the reloaded payload, so the console repaints from a single round trip; when a

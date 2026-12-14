@@ -108,6 +108,7 @@ func (c Config) Policy() policy.Policy {
 		Usage:                    c.Usage,
 		Probe:                    c.Probe,
 		ModelSyncIntervalMinutes: policy.DefaultModelSyncIntervalMinutes,
+		ClientReleaseReference:   "none",
 	}
 }
 

@@ -23,10 +23,16 @@ func releaseResponse(status int, body string) *http.Response {
 func TestReleaseCatalog(t *testing.T) {
 	var releases Releases
 	initial := releases.Snapshot()
-	if len(initial) != len(profiles) {
-		t.Fatalf("%d sources for %d profiles", len(initial), len(profiles))
+	if len(initial) != len(profiles)-1 {
+		t.Fatalf("%d sources for %d external clients", len(initial), len(profiles)-1)
 	}
 	for _, id := range IDs() {
+		if IsGateway(id) {
+			if _, ok := initial[id]; ok {
+				t.Fatal("the local build must not query an external release source")
+			}
+			continue
+		}
 		r := initial[id]
 		u, err := url.Parse(r.Source)
 		if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || releaseSources[id].parse == nil {

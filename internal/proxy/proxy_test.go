@@ -7,13 +7,17 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/yhw5231/fluxgate/internal/breaker"
+	"github.com/yhw5231/fluxgate/internal/clientprofile"
 	"github.com/yhw5231/fluxgate/internal/domain"
 	"github.com/yhw5231/fluxgate/internal/router"
+	"github.com/yhw5231/fluxgate/internal/version"
 )
 
 type recordingObserver struct {
@@ -865,6 +869,69 @@ func TestEnginePreservesNativeClientVersionsAndSession(t *testing.T) {
 		}
 		if got.Get("X-Session-Id") != "" || got.Get("X-Custom") != "configured" || got.Get("Authorization") != "Bearer upstream-key" {
 			t.Fatalf("%s: unrequested session header or missing upstream settings", test.profile)
+		}
+	}
+}
+
+func TestEngineUsesOneGatewayVersionAcrossClients(t *testing.T) {
+	seen := make(chan http.Header, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen <- r.Header.Clone()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer server.Close()
+	releases := &clientprofile.Releases{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"version":"1.2.3"}`))}, nil
+	})}
+	releases.SetReference("omp")
+	releases.Refresh(context.Background())
+	engine := Engine{
+		ClientReleases: releases,
+		Selector: router.NewMemorySelector(routeFor(nil, domain.Channel{
+			ID: "gateway", BaseURL: server.URL, APIKey: "upstream-key", Enabled: true,
+			SiteID: 1, Weight: 1, ClientProfile: "fluxgate",
+			Transform: domain.TransformRules{
+				RemoveHeaders: []string{"Originator"},
+				SetHeaders:    http.Header{"user-agent": {"old/1.0"}, "X-App-Version": {"obsolete"}, "X-Custom": {"configured"}},
+			},
+		})),
+		Client: server.Client(), Policy: domain.RetryPolicy{MaxAttempts: 1, MaxAttemptsPerChannel: 1},
+	}
+	for i, agent := range []string{"example/1.0", "example/2.0", "Fluxgate/old"} {
+		session := fmt.Sprintf("session-%d", i)
+		headers := http.Header{
+			"User-Agent": {agent}, "Originator": {"caller"}, "X-Client-Name": {"example"},
+			"X-Client-Version": {"v1", "v2"}, "x-client-version": {"v3"}, "EDITOR-VERSION": {agent},
+			"X-Fluxgate-Release-Reference": {agent}, "x-fluxgate-release-reference": {"stale"},
+			"X-Session-Affinity": {session}, "X-Request-Id": {session}, "Authorization": {"Bearer downstream"},
+		}
+		before := headers.Clone()
+		result, err := engine.Forward(context.Background(), domain.Request{
+			Method: http.MethodPost, Path: "/v1/chat/completions", Headers: headers,
+			Body: []byte(`{"model":"m","messages":[]}`), Model: "m", ContentType: "application/json",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		result.Response.Body.Close()
+		got := <-seen
+		for name, want := range map[string]string{
+			"User-Agent": "Fluxgate/" + version.Short(), "Originator": "fluxgate",
+			"X-Client-Name": "Fluxgate", "X-Client-Version": version.Short(),
+			"X-Fluxgate-Release-Reference": "omp/1.2.3",
+			"X-Session-Affinity":           session, "X-Request-Id": session, "X-Custom": "configured",
+			"Authorization": "Bearer upstream-key",
+		} {
+			if values := got.Values(name); len(values) != 1 || values[0] != want {
+				t.Errorf("%s: %s = %v, want one %q", agent, name, values, want)
+			}
+		}
+		if got.Values("Editor-Version") != nil || got.Values("X-App-Version") != nil {
+			t.Fatal("outbound request retained a client version")
+		}
+		if !reflect.DeepEqual(headers, before) {
+			t.Fatal("modified the downstream request before a possible failover")
 		}
 	}
 }

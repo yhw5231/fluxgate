@@ -335,7 +335,7 @@ func run(parent context.Context, logger *slog.Logger) error {
 		Traffic:             trafficMeter,
 		TrafficLocation:     trafficLocation,
 		PoolHTTP:            poolHTTP,
-		ClientReleases:      clientprofile.Releases{Transport: baseTransport},
+		ClientReleases:      clientprofile.Releases{Transport: baseTransport, Store: persistentStore, Logger: logger},
 		Prober:              &upstream.Client{Pool: transportPool},
 		Probes:              probeService,
 		PinStore:            persistentStore,
@@ -348,7 +348,13 @@ func run(parent context.Context, logger *slog.Logger) error {
 		Logger:              logger,
 		StartedAt:           time.Now().UTC(),
 	}
+	releases := &gatewayAPI.ClientReleases
+	releases.Restore(configuration.Settings[clientprofile.ReleaseCacheKey])
+	releases.SetReference(runtime.ClientReleaseReference)
+	engine.ClientReleases = releases
+	probeService.Prober.ClientReleases = releases
 	modelSync := modelsync.NewService()
+	modelSync.ClientReleases = releases
 	modelSync.Store = persistentStore
 	modelSync.Prober = gatewayAPI.Prober
 	modelSync.Logger = logger
@@ -381,6 +387,8 @@ func run(parent context.Context, logger *slog.Logger) error {
 		engine.SetPolicy(proxy.DispatchPolicy{Retry: applied.Retry, Failover: applied.Failover})
 		circuitBreaker.SetPolicy(applied.Breaker)
 		applyProbeSettings(applied)
+		releases.SetReference(applied.ClientReleaseReference)
+		releases.SetAutomatic(parent, applied.ClientReleaseAutomatic)
 		trafficMeter.SetLimits(traffic.Limits{
 			InboundBytes:  applied.TrafficLimit.MonthlyInboundBytes,
 			OutboundBytes: applied.TrafficLimit.MonthlyOutboundBytes,
@@ -388,9 +396,10 @@ func run(parent context.Context, logger *slog.Logger) error {
 		})
 	}
 	gatewayAPI.Ready.Store(true)
-	// The schedule starts with the gateway: its startup sweep is what says which
-	// credentials still work after a restart, and its scan is what keeps checking
-	// the lines nobody has used.
+	releases.SetAutomatic(parent, runtime.ClientReleaseAutomatic)
+	defer releases.SetAutomatic(parent, false)
+	// The startup sweep checks which credentials still work after a restart.
+	// Subsequent scans keep checking the lines nobody has used.
 	probeService.Start(parent)
 	defer probeService.Stop()
 	modelSync.Start(parent)

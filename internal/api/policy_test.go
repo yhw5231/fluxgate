@@ -12,6 +12,7 @@ import (
 	"github.com/yhw5231/fluxgate/internal/policy"
 	"github.com/yhw5231/fluxgate/internal/store"
 	"github.com/yhw5231/fluxgate/internal/upstream"
+	"github.com/yhw5231/fluxgate/internal/version"
 )
 
 // A console write to the runtime policy has to be stored, reported back as the
@@ -179,13 +180,16 @@ func TestUpstreamModelProbeUsesTheStoredKeyForAMaskedRequest(t *testing.T) {
 
 	response := callManagement(server, http.MethodPost, "/management/upstreams/models", "management-secret", map[string]any{
 		"id": upstreamID, "url": "https://api.example.com", "key": masked,
-		"headers": map[string]any{"X-Org": "acme"},
+		"client_profile": "fluxgate", "headers": map[string]any{"X-Org": "acme", "user-agent": "old"},
 	})
 	if response.status != http.StatusOK {
 		t.Fatalf("probe status = %d, body = %v", response.status, response.body)
 	}
 	if prober.request.APIKey != "secret-primary" {
 		t.Errorf("probe key = %q, want the stored key rather than the mask", prober.request.APIKey)
+	}
+	if prober.request.Headers["User-Agent"] != "Fluxgate/"+version.Short() || prober.request.Headers["user-agent"] != "" {
+		t.Error("model listing did not enforce the gateway build identity")
 	}
 	if prober.request.Headers["X-Org"] != "acme" {
 		t.Errorf("probe headers = %v, want the submitted headers", prober.request.Headers)

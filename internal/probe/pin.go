@@ -12,7 +12,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/yhw5231/fluxgate/internal/clientprofile"
 	"github.com/yhw5231/fluxgate/internal/domain"
 	"github.com/yhw5231/fluxgate/internal/transform"
 )
@@ -235,9 +234,9 @@ func (p *Prober) pinRequest(ctx context.Context, line Line, body []byte) (*url.U
 	if err != nil {
 		return nil, nil, fmt.Errorf("build the pin probe request: %w", err)
 	}
-	request.Header = transform.ApplyHeadersWithProfile(
-		nil,
-		clientprofile.Headers(line.ClientProfile),
+	request.Header = transform.ApplyClientHeaders(
+		p.ClientReleases, nil,
+		line.ClientProfile,
 		line.Transform,
 		line.APIKey,
 		"application/json",

@@ -13,7 +13,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/yhw5231/fluxgate/internal/clientprofile"
 	"github.com/yhw5231/fluxgate/internal/policy"
 	"github.com/yhw5231/fluxgate/internal/store"
 )
@@ -418,6 +417,7 @@ func (s *Server) configurationInventory(ctx context.Context) (map[string]any, er
 	// the same database and read back the same way: after a write the console
 	// holds the values the gateway is now using, not the ones it asked for.
 	applied := s.currentPolicy()
+	profiles, versions := s.ClientReleases.Catalog()
 	return map[string]any{
 		"generated_at":  time.Now().UTC().Format(time.RFC3339Nano),
 		"loaded_at":     loadedAt,
@@ -429,32 +429,38 @@ func (s *Server) configurationInventory(ctx context.Context) (map[string]any, er
 		// The client fingerprint presets travel with the configuration because an
 		// upstream selects one by id: the console needs the labels, and an operator
 		// deciding which client to present needs the evidence each preset records.
-		"client_profiles": clientprofile.Catalog(),
-		"client_versions": s.ClientReleases.Snapshot(),
+		"client_profiles": profiles,
+		"client_versions": versions,
 	}, nil
 }
 
-// handleClientVersions only reads public release metadata. There is no
-// destination or configuration to supply, and no change to routing on success.
+// GET displays scheduled results without causing network traffic. Only an
+// explicit, same-origin POST can request a refresh from the public registries.
 func (s *Server) handleClientVersions(w http.ResponseWriter, r *http.Request) {
 	if !s.authenticateConsole(w, r) {
 		return
 	}
-	if !sameOriginRequest(r) {
-		writeError(w, http.StatusForbidden, "cross_origin_rejected",
-			"a version check must come from the console's own origin")
-		return
+	if r.Method == http.MethodPost {
+		if !sameOriginRequest(r) {
+			writeError(w, http.StatusForbidden, "cross_origin_rejected",
+				"a version check must come from the console's own origin")
+			return
+		}
+		body, ok := decodeConfigurationBody(w, r)
+		if !ok {
+			return
+		}
+		if len(body) > 0 {
+			writeError(w, http.StatusBadRequest, "invalid_configuration", "a version check takes no parameters")
+			return
+		}
+		s.ClientReleases.Refresh(r.Context())
 	}
-	body, ok := decodeConfigurationBody(w, r)
-	if !ok {
-		return
-	}
-	if len(body) > 0 {
-		writeError(w, http.StatusBadRequest, "invalid_configuration", "a version check takes no parameters")
-		return
-	}
-	s.ClientReleases.Refresh(r.Context())
-	writeJSON(w, http.StatusOK, map[string]any{"client_versions": s.ClientReleases.Snapshot()})
+	profiles, versions := s.ClientReleases.Catalog()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"client_versions": versions,
+		"client_profiles": profiles,
+	})
 }
 
 // describeFields renders the writable fields of a resource for the console, so

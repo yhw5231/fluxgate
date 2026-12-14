@@ -3,24 +3,29 @@ package modelsync
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"reflect"
 	"sync"
 	"testing"
 
+	"github.com/yhw5231/fluxgate/internal/clientprofile"
 	"github.com/yhw5231/fluxgate/internal/store"
 	"github.com/yhw5231/fluxgate/internal/upstream"
+	"github.com/yhw5231/fluxgate/internal/version"
 )
 
 type fakeProber struct {
-	mu     sync.Mutex
-	result upstream.Result
-	err    error
+	mu      sync.Mutex
+	request upstream.Request
+	result  upstream.Result
+	err     error
 }
 
-func (p *fakeProber) Models(context.Context, upstream.Request) (upstream.Result, error) {
+func (p *fakeProber) Models(_ context.Context, req upstream.Request) (upstream.Result, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	p.request = req
 	return p.result, p.err
 }
 
@@ -71,6 +76,32 @@ func listedSyncUpstream(t *testing.T, db *store.SQLiteStore) map[string]any {
 		t.Fatalf("ListResource() returned %d rows", len(rows))
 	}
 	return rows[0]
+}
+
+func TestServiceUsesGatewayReleaseAfterRestart(t *testing.T) {
+	db := newModelSyncStore(t)
+	id := createSyncUpstream(t, db, []string{"alpha"}, nil)
+	_, err := db.UpdateResource(context.Background(), "upstreams", id, map[string]any{
+		"client_profile": "fluxgate",
+		"custom_headers": `{"user-agent":"old","X-Client-Version":"old","X-Fluxgate-Release-Reference":"old","X-Org":"acme"}`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var releases clientprofile.Releases
+	releases.Restore(fmt.Sprintf(`{%q:{"version":"1.2.3","fetched_at":"2025-01-01T00:00:00Z"}}`, releases.Snapshot()["omp"].Source))
+	releases.SetReference("omp")
+	prober := &fakeProber{result: upstream.Result{Models: []string{"alpha"}}}
+	service := NewService()
+	service.Store = db
+	service.Prober = prober
+	service.ClientReleases = &releases
+	service.runOnce(context.Background())
+	got := prober.request.Headers
+	if got["User-Agent"] != "Fluxgate/"+version.Short() || got["user-agent"] != "" || got["X-Client-Version"] != version.Short() ||
+		got["X-Fluxgate-Release-Reference"] != "omp/1.2.3" || got["X-Org"] != "acme" {
+		t.Fatalf("model sync headers after restart = %v", got)
+	}
 }
 
 func TestServiceReconcilesAddedAndRemovedModels(t *testing.T) {

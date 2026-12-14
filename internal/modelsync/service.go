@@ -23,9 +23,10 @@ type prober interface {
 // Service periodically reconciles active upstreams that opted into model
 // synchronization. A failed or incomplete listing is never written back.
 type Service struct {
-	Store  store.ModelSyncStore
-	Prober prober
-	Logger *slog.Logger
+	ClientReleases *clientprofile.Releases
+	Store          store.ModelSyncStore
+	Prober         prober
+	Logger         *slog.Logger
 
 	// Reload is called after a successful database write. It makes a sync visible
 	// to the running selector without making the reconciler depend on the API
@@ -202,7 +203,7 @@ func (s *Service) syncOne(ctx context.Context, row map[string]any) error {
 	result, err := prober.Models(ctx, upstream.Request{
 		BaseURL:         stringValue(row["url"]),
 		APIKey:          key,
-		Headers:         mergedHeaders(stringValue(row["client_profile"]), headers),
+		Headers:         s.ClientReleases.ModelHeaders(stringValue(row["client_profile"]), headers),
 		ProxyURL:        proxyURL,
 		RequireComplete: true,
 	})
@@ -389,17 +390,6 @@ func contains(values []string, wanted string) bool {
 		}
 	}
 	return false
-}
-
-func mergedHeaders(profile string, configured map[string]string) map[string]string {
-	result := clientprofile.Headers(profile)
-	for key, value := range configured {
-		if result == nil {
-			result = make(map[string]string)
-		}
-		result[key] = value
-	}
-	return result
 }
 
 func rowID(row map[string]any) int64 { id, _ := int64Value(row["id"]); return id }

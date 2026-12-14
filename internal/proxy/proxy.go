@@ -85,11 +85,12 @@ type DispatchPolicy struct {
 // Engine performs bounded same-channel retries and channel failover before a
 // response is exposed to the downstream client.
 type Engine struct {
-	Selector      domain.Selector
-	Observer      domain.FailureObserver
-	Client        *http.Client
-	ProxyResolver *Resolver
-	TransportPool *TransportPool
+	ClientReleases *clientprofile.Releases
+	Selector       domain.Selector
+	Observer       domain.FailureObserver
+	Client         *http.Client
+	ProxyResolver  *Resolver
+	TransportPool  *TransportPool
 	// MediaClient and MediaTransportPool dispatch a generation request, which is
 	// one whose upstream holds the connection open until it has produced the
 	// artifact. They are what a synchronous image generation needs: the ordinary
@@ -365,7 +366,7 @@ func (e *Engine) Forward(ctx context.Context, input domain.Request) (Result, err
 				}
 			}
 		}
-		call, err := buildRequest(ctx, input, channel, body, streamIdle, conversion.UpstreamPath(input.Path))
+		call, err := e.buildRequest(ctx, input, channel, body, streamIdle, conversion.UpstreamPath(input.Path))
 		if err != nil {
 			return abandon(err)
 		}
@@ -623,7 +624,7 @@ func (c upstreamCall) answer(response *http.Response, idle time.Duration) {
 // take as long as the answer needs, provided it does not go quiet for longer than
 // idle. A whole-request deadline on a stream would cut a long answer off and leave
 // the upstream recording a canceled request it had done nothing to deserve.
-func buildRequest(ctx context.Context, input domain.Request, channel domain.Channel, body transform.Body, idle time.Duration, path string) (upstreamCall, error) {
+func (e *Engine) buildRequest(ctx context.Context, input domain.Request, channel domain.Channel, body transform.Body, idle time.Duration, path string) (upstreamCall, error) {
 	baseURL, err := url.Parse(strings.TrimRight(channel.BaseURL, "/"))
 	if err != nil {
 		return upstreamCall{}, fmt.Errorf("parse channel base URL: %w", err)
@@ -660,8 +661,7 @@ func buildRequest(ctx context.Context, input domain.Request, channel domain.Chan
 		cancel()
 		return upstreamCall{}, fmt.Errorf("build upstream request: %w", err)
 	}
-	preset := clientprofile.ForwardHeaders(channel.ClientProfile, input.Headers)
-	request.Header = transform.ApplyHeadersWithProfile(input.Headers, preset, channel.Transform, channel.APIKey, body.ContentType)
+	request.Header = transform.ApplyClientHeaders(e.ClientReleases, input.Headers, channel.ClientProfile, channel.Transform, channel.APIKey, body.ContentType)
 	transform.ApplyProtocolHeaders(request.Header, protocol.APIForPath(path), channel.APIKey)
 	request.GetBody = func() (io.ReadCloser, error) {
 		return io.NopCloser(bytes.NewReader(body.Raw)), nil

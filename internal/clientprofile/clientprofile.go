@@ -1,12 +1,9 @@
 // Package clientprofile carries built-in client profiles. Pass-through entries
 // keep the caller's own metadata and track a release channel without adding headers.
 //
-// An upstream frequently treats one client family differently from another — a
-// coding agent gets a different error, a different rate limit, and a different
-// model list than a bare HTTP client — so an operator sometimes needs the
-// gateway to reach that upstream as the client the upstream expects. The preset
-// supplies those headers; the operator selects one per upstream, and the
-// upstream's own configured headers still override any header of the preset.
+// The Fluxgate profile identifies the running gateway. Its client metadata
+// is fixed per build, including when an upstream has custom header rules.
+// Other presets let the upstream's own configured headers take precedence.
 //
 // The presets are data, not code: each one records where its headers were
 // observed and how confident that observation is, so an operator can see which
@@ -35,8 +32,8 @@ type Profile struct {
 	// Starred marks the clients an operator reaches for most often, which the
 	// console lists first.
 	Starred bool `json:"starred,omitempty"`
-	// Confidence describes the evidence for a preset, or pass-through when
-	// the profile has no headers of its own.
+	// Confidence describes the evidence for a preset or its special handling
+	// for gateway-owned and pass-through identities.
 	Confidence string `json:"confidence"`
 	// Headers are sent as written on every request.
 	Headers map[string]string `json:"headers"`
@@ -56,6 +53,7 @@ const (
 	ConfidencePartial     = "partial"
 	ConfidenceUnverified  = "unverified"
 	ConfidencePassthrough = "passthrough"
+	ConfidenceGateway     = "gateway"
 )
 
 // aliases maps the spellings an operator is likely to type onto the preset id

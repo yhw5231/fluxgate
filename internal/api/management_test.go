@@ -592,13 +592,20 @@ func (v *versionCheckTransport) RoundTrip(req *http.Request) (*http.Response, er
 }
 
 func TestManagementClientVersions(t *testing.T) {
-	server, _ := managementServer(t)
+	server, db := managementServer(t)
+	server.ClientReleases.Store = db
+	server.ClientReleases.SetReference("omp")
 	transport := &versionCheckTransport{t: t}
 	server.ClientReleases.Transport = transport
 	const path = "/management/client-profiles/versions"
 	const token = "management-secret"
-	if resp := callManagement(server, http.MethodPost, path, "", nil); resp.status != http.StatusUnauthorized {
-		t.Fatalf("unauthenticated check: %d", resp.status)
+	for _, method := range []string{http.MethodGet, http.MethodPost} {
+		if resp := callManagement(server, method, path, "", nil); resp.status != http.StatusUnauthorized {
+			t.Fatalf("unauthenticated %s: %d", method, resp.status)
+		}
+	}
+	if resp := callManagement(server, http.MethodGet, path, token, nil); resp.status != http.StatusOK || transport.calls.Load() != 0 {
+		t.Fatalf("cached version read: status %d, %d calls", resp.status, transport.calls.Load())
 	}
 	req := httptest.NewRequest(http.MethodPost, path, nil)
 	req.Header.Set("Authorization", "Bearer "+token)
@@ -615,8 +622,9 @@ func TestManagementClientVersions(t *testing.T) {
 	if before.status != http.StatusOK || transport.calls.Load() != 0 {
 		t.Fatalf("passive read: status %d, %d calls", before.status, transport.calls.Load())
 	}
-	if len(before.body["client_versions"].(map[string]any)) != len(clientprofile.IDs()) {
-		t.Fatal("incomplete release catalog")
+	versions := before.body["client_versions"].(map[string]any)
+	if len(versions) != len(clientprofile.IDs())-1 || versions["fluxgate"] != nil {
+		t.Fatal("release catalog must include only external client profiles")
 	}
 	resp := callManagement(server, http.MethodPost, path, token, map[string]any{})
 	if resp.status != http.StatusOK || transport.calls.Load() == 0 {
@@ -624,13 +632,28 @@ func TestManagementClientVersions(t *testing.T) {
 	}
 	calls := transport.calls.Load()
 	after := callManagement(server, http.MethodGet, "/management/configuration", token, nil)
-	for _, result := range []managementResponse{resp, after} {
+	cached := callManagement(server, http.MethodGet, path, token, nil)
+	for _, result := range []managementResponse{resp, after, cached} {
 		versions := result.body["client_versions"].(map[string]any)
 		if versions["opencode"].(map[string]any)["version"] != "1.2.3" || versions["trae"].(map[string]any)["error"] != "invalid_version" {
 			t.Fatal("missing partial release results")
 		}
+		profiles := result.body["client_profiles"].([]any)
+		gateway := profiles[0].(map[string]any)
+		if gateway["headers"].(map[string]any)["X-Fluxgate-Release-Reference"] != "omp/1.2.3" {
+			t.Fatalf("gateway catalog does not reflect the active release: %v", gateway)
+		}
 	}
 	if transport.calls.Load() != calls {
-		t.Fatal("configuration read triggered additional network calls")
+		t.Fatal("reading configuration or cached versions triggered additional network calls")
+	}
+	configuration, err := db.LoadConfiguration(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var restarted clientprofile.Releases
+	restarted.Restore(configuration.Settings[clientprofile.ReleaseCacheKey])
+	if got := restarted.Snapshot()["omp"]; got.Version != "1.2.3" || got.FetchedAt == "" {
+		t.Fatalf("missing SQLite release cache after restart: %+v", got)
 	}
 }

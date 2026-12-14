@@ -5,6 +5,7 @@ package clientprofile
 // 鉴权头（Authorization / x-api-key / x-dsh-auth-token 等）一律不进预设——
 // 网关按上游密钥注入，写进预设反而会顶掉鉴权。
 var profiles = []Profile{
+	gatewayProfile,
 	{
 		ID: "claude-code", Name: "Claude Code", Starred: true, Confidence: ConfidenceVerified,
 		Headers: map[string]string{

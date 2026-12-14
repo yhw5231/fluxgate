@@ -128,6 +128,7 @@ type Result struct {
 // the gateway itself uses, so a probe reaches an upstream through the same path a
 // client request would.
 type Prober struct {
+	ClientReleases *clientprofile.Releases
 	// Client is used when no proxy resolution is needed, which is also what a
 	// test injects.
 	Client *http.Client
@@ -333,9 +334,9 @@ func (p *Prober) question(line Line) (question, *url.URL, *http.Request, error) 
 	}
 	// The probe presents exactly what a dispatched request presents: the client
 	// fingerprint, the upstream's own configured headers, and its credential.
-	request.Header = transform.ApplyHeadersWithProfile(
-		nil,
-		clientprofile.Headers(line.ClientProfile),
+	request.Header = transform.ApplyClientHeaders(
+		p.ClientReleases, nil,
+		line.ClientProfile,
 		line.Transform,
 		line.APIKey,
 		"application/json",

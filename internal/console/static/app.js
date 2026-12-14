@@ -528,11 +528,11 @@
       },
       global_weight: { label: '权重', type: 'number', step: 'any', placeholder: '1', help: '优先级相同时按权重随机分配：权重越大，被选中的概率越高。' },
       priority: { label: '优先级', type: 'number', step: '1', placeholder: '0', help: '数值越大越先用：只要优先级更高的上游还有可用线路，请求就不会落到优先级更低的上游；优先级相同（默认 0）的按权重随机分配。' },
-      custom_headers: { label: '请求头', type: 'json', placeholder: '{"X-Custom": "value"}', help: 'JSON 对象，会附加到发往这个上游的每个请求上；和预设同名时以这里的值为准，值留空表示去掉预设里的那个头。' },
+      custom_headers: { label: '请求头', type: 'json', placeholder: '{"X-Custom": "value"}', help: 'JSON 对象。自定义值可覆盖普通预设的同名头，留空可去掉该头。「Fluxgate 统一版本」固定的客户端标识不受这里的设置影响。' },
       client_profile: {
         label: '客户端指纹', type: 'select', options: clientProfileOptions,
         blankIsValue: true, blankLabel: '原样透传（不使用预设）',
-        help: '留空或选择透传项可保留客户端原始版本和会话信息。其他预设可能覆盖调用方的请求头，自定义请求头优先。可在「设置 → 客户端指纹」查询发布版本。'
+        help: '要让不同下游发送相同的客户端版本，选择「Fluxgate 统一版本」。可在「运行策略 → 客户端版本」中配置在线参考渠道。留空或选择透传项会保留下游版本。其他预设遇到匹配的原生客户端时可能保留其版本。'
       },
       pool_id: {
         label: '代理池', type: 'select', options: poolCandidates,
@@ -1636,7 +1636,7 @@
     // operator doing anything, so it counts as live.
     if (LIVE_VIEWS[name]) {
       startAutoRefresh();
-    } else {
+    } else if (name !== 'settings') {
       stopAutoRefresh();
     }
     if (MANAGEMENT_VIEWS[name] && !state.configuration) { refresh(); }
@@ -1660,7 +1660,12 @@
       button.classList.toggle('is-active', active);
       button.setAttribute('aria-current', active ? 'page' : 'false');
     }
-    if (name === 'profiles') { renderProfiles(); }
+    stopAutoRefresh();
+    if (name === 'profiles') {
+      renderProfiles();
+      refreshCachedVersions();
+      state.timer = window.setInterval(refreshCachedVersions, REFRESH_MS);
+    }
   }
 
   function signOut() {
@@ -3605,6 +3610,7 @@
    */
 
   var PROFILE_CONFIDENCE = {
+    gateway: { label: '网关自身', variant: 'success' },
     passthrough: { label: '原样透传', variant: 'muted' },
     verified: { label: '已核实', variant: 'success' },
     partial: { label: '部分核实', variant: 'warning' },
@@ -3623,9 +3629,41 @@
     return text.slice(0, limit - 1) + '…';
   }
 
+  // Only the read-only profile panel follows scheduled updates. Never replace
+  // the editable policy or a newer manual check with a late cache response.
+  var versionRead = 0;
+  var readingVersions = false;
+
+  function refreshCachedVersions() {
+    var config = state.configuration;
+    if (!config || !config.policy || !config.policy['gateway.client_releases.automatic'] ||
+        document.hidden || readingVersions || els.profilesCheck.disabled) { return; }
+    readingVersions = true;
+    var read = ++versionRead;
+    return request('/management/client-profiles/versions').then(function (result) {
+      if (read !== versionRead || config !== state.configuration || state.view !== 'settings' ||
+          state.settingsView !== 'profiles') { return; }
+      if (result.status === 401) { showAuth('登录状态已失效，请重新登录后继续。'); return; }
+      if (!result.ok || !result.body || !result.body.client_versions) { return; }
+      if (JSON.stringify(config.client_versions) !== JSON.stringify(result.body.client_versions)) {
+        applyClientVersions(result.body);
+      }
+    }).catch(function () { /* Keep the last snapshot and retry on the next tick. */ })
+      .finally(function () { readingVersions = false; });
+  }
+
+  function applyClientVersions(body) {
+    state.configuration.client_versions = body.client_versions;
+    if (Array.isArray(body.client_profiles)) {
+      state.configuration.client_profiles = body.client_profiles;
+    }
+    renderProfiles();
+  }
+
   function checkClientVersions() {
     var button = els.profilesCheck;
     if (button.disabled || !state.configuration) { return; }
+    versionRead++;
     setSubmitting(button, true);
     return post('/management/client-profiles/versions', {}).then(function (result) {
       if (result.status === 401) {
@@ -3638,8 +3676,7 @@
         showBanner('版本检查失败', errorMessage(result.body, '无法获取客户端版本。'));
         return;
       }
-      state.configuration.client_versions = versions;
-      renderProfiles();
+      applyClientVersions(result.body);
       var ids = Object.keys(versions);
       var successes = ids.filter(function (id) { return versions[id].version && !versions[id].error; }).length;
       var message = successes + ' / ' + ids.length + ' 个客户端已有发布版本（含缓存）。';
@@ -3727,7 +3764,9 @@
     if (!els.profilesBody) { return; }
     var catalog = (state.configuration && state.configuration.client_profiles) || [];
     els.profilesBody.textContent = '';
-    els.profilesMeta.textContent = catalog.length ? catalog.length + ' 个预设' : '';
+    var policy = (state.configuration && state.configuration.policy) || {};
+    var automatic = policy['gateway.client_releases.automatic'];
+    els.profilesMeta.textContent = catalog.length ? catalog.length + ' 个预设 · ' + (automatic ? '每小时自动检查' : '手动检查') : '';
     if (catalog.length === 0) {
       els.profilesEmpty.hidden = false;
       return;
@@ -3753,7 +3792,19 @@
       row.appendChild(nameCell);
 
       var release = (state.configuration.client_versions || {})[key] || {};
-      cell(row, profileVersionCell(release));
+      if (profile.confidence === 'gateway') {
+        var reference = policy['gateway.client_releases.reference'];
+        if (reference && reference !== 'none') {
+          release = (state.configuration.client_versions || {})[reference] || {};
+          var referenceCell = profileVersionCell(release);
+          referenceCell.appendChild(element('span', 'cell-muted', '参考 ' + reference));
+          cell(row, referenceCell);
+        } else {
+          cell(row, element('span', 'cell-muted', '本地构建'));
+        }
+      } else {
+        cell(row, profileVersionCell(release));
+      }
       var confidence = PROFILE_CONFIDENCE[profile.confidence]
         || { label: text(profile.confidence), variant: 'muted' };
       cell(row, badge(confidence.label, confidence.variant));
@@ -5897,7 +5948,7 @@
    * how long a failing line is held out of rotation. The gateway owns the field
    * list, so a policy value added there shows up here without a change to this
    * file; only the labels and the wording of each section live here. */
-  var POLICY_SECTION_ORDER = ['request', 'failover', 'retry', 'breaker', 'request_log', 'usage', 'traffic_limit', 'model_sync', 'probe'];
+  var POLICY_SECTION_ORDER = ['request', 'failover', 'retry', 'breaker', 'request_log', 'usage', 'traffic_limit', 'model_sync', 'client_releases', 'probe'];
 
   var POLICY_SECTIONS = {
     request: {
@@ -5928,6 +5979,10 @@
       title: '流量限制',
       help: '按流量统计页所示的自然月总量限制公共代理服务。单位为字节，填 0 表示不限制；超过任一启用的上限后，/v1 公共代理接口返回 503，管理后台和流量查询仍可用。月份按流量统计时区切换。'
     },
+    client_releases: {
+      title: '客户端版本',
+      help: '启用后立即检查所有客户端发布渠道，之后每小时检查一次。检查结果保存在本地数据库，查询失败或网关重启时沿用上次成功的版本。'
+    },
     model_sync: {
       title: '模型同步',
       help: '只同步状态为启用且已勾选「自动同步模型列表」的上游。获取失败时保留原列表。'
@@ -5939,6 +5994,8 @@
   };
 
   var POLICY_FIELDS = {
+    'gateway.client_releases.automatic': { label: '自动检查客户端版本', help: '默认关闭。也可在「客户端指纹」中手动检查。' },
+    'gateway.client_releases.reference': { label: '在线参考渠道', help: '仅用于「Fluxgate 统一版本」。在 X-Fluxgate-Release-Reference 中发送所选渠道和最新发布版本。首次获取成功前省略该头。网关构建号保持不变。' },
     'gateway.model_sync.interval_minutes': { label: '模型同步间隔', unit: 'min', help: '默认 30 分钟，支持 1 到 10080 分钟。保存后生效。' },
     'gateway.request.timeout_seconds': { label: '上游请求超时', unit: 's', help: '每次请求单独计时；超过后本次上游尝试会取消并按超时错误处理。未被环境变量覆盖时默认 120 秒。' },
     'gateway.failover.enabled': { label: '启用故障转移' },
@@ -6095,7 +6152,13 @@
       (field.choices || []).forEach(function (choice) {
         var option = document.createElement('option');
         option.value = choice;
-        option.textContent = enumLabel('breaker_mode', choice, choice);
+        if (field.key === 'gateway.client_releases.reference') {
+          var catalog = (state.configuration && state.configuration.client_profiles) || [];
+          var profile = catalog.find(function (entry) { return entry.id === choice; });
+          option.textContent = choice === 'none' ? '不发送参考版本' : (profile && profile.name) || choice;
+        } else {
+          option.textContent = enumLabel('breaker_mode', choice, choice);
+        }
         select.appendChild(option);
       });
       var current = value === undefined || value === null ? '' : String(value);

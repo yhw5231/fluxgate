@@ -13,7 +13,9 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/yhw5231/fluxgate/internal/clientprofile"
 	"github.com/yhw5231/fluxgate/internal/domain"
+	"github.com/yhw5231/fluxgate/internal/version"
 )
 
 var questionPattern = regexp.MustCompile(`What is (-?\d+) ([+\-*/]) (-?\d+)\?`)
@@ -450,6 +452,29 @@ func TestNumbersInToleratesProseAndSeparators(t *testing.T) {
 	for index := range want {
 		if numbers[index] != want[index] {
 			t.Fatalf("numbers = %v, want %v", numbers, want)
+		}
+	}
+}
+
+func TestGatewayProfileOnHealthAndPinProbes(t *testing.T) {
+	line := Line{BaseURL: "https://example.test/v1", APIKey: "key", Model: "m", ClientProfile: "fluxgate",
+		Transform: domain.TransformRules{SetHeaders: http.Header{"User-Agent": {"stale"}, "X-Client-Version": {"stale"}}}}
+	var releases clientprofile.Releases
+	releases.Restore(fmt.Sprintf(`{%q:{"version":"1.2.3","fetched_at":"2025-01-01T00:00:00Z"}}`, releases.Snapshot()["omp"].Source))
+	releases.SetReference("omp")
+	p := &Prober{ClientReleases: &releases}
+	_, _, health, err := p.question(line)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, pin, err := p.pinRequest(context.Background(), line, []byte("{}"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, req := range []*http.Request{health, pin} {
+		if req.UserAgent() != "Fluxgate/"+version.Short() || req.Header.Get("X-Client-Version") != version.Short() ||
+			req.Header.Get("X-Fluxgate-Release-Reference") != "omp/1.2.3" || req.Header.Get("Authorization") != "Bearer key" {
+			t.Errorf("incorrect client identity or credential on %s", req.URL)
 		}
 	}
 }

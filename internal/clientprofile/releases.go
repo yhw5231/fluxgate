@@ -6,6 +6,7 @@ import (
 	"encoding/xml"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"strings"
 	"sync"
@@ -14,14 +15,22 @@ import (
 	"golang.org/x/mod/semver"
 )
 
-// Releases holds the management-only release cache for one gateway. Neither
-// forwarding nor reading the configuration contacts a release service.
+// Releases shares a release cache between the scheduler, the console and one
+// gateway's requests. Only an explicit or scheduled refresh does network I/O.
 type Releases struct {
 	Transport http.RoundTripper
+	Store     interface {
+		PutSettings(context.Context, map[string]string) error
+	}
+	Logger *slog.Logger
 
-	mu      sync.Mutex
-	cache   map[string]Release // keyed by URL, shared by CLI and TUI
-	running chan struct{}
+	scheduleMu sync.Mutex
+	stop       func()
+
+	mu        sync.Mutex
+	cache     map[string]Release // keyed by URL, shared by CLI and TUI
+	running   chan struct{}
+	reference string
 }
 
 // Release records both the latest attempt and the last successful fetch. A
@@ -148,9 +157,27 @@ func wingetVersion(data []byte) string {
 	return best
 }
 
+// ReleaseIDs lists only the channels backed by a fixed public release source.
+func ReleaseIDs() []string {
+	ids := make([]string, 0, len(releaseSources))
+	for _, profile := range profiles {
+		if _, ok := releaseSources[profile.ID]; ok {
+			ids = append(ids, profile.ID)
+		}
+	}
+	return ids
+}
+
 // Snapshot returns a copy indexed by the stable profile IDs. Source metadata is
 // available even before the first check.
 func (r *Releases) Snapshot() map[string]Release {
+	versions, _ := r.snapshot()
+	return versions
+}
+
+// Take the reference and the release records under one lock so a refresh cannot
+// change the version between the console's table and its header preview.
+func (r *Releases) snapshot() (map[string]Release, string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	result := make(map[string]Release, len(releaseSources))
@@ -159,12 +186,15 @@ func (r *Releases) Snapshot() map[string]Release {
 		info.Source = source.url
 		result[id] = info
 	}
-	return result
+	return result, r.reference
 }
 
 // Refresh joins concurrent checks and limits how often a console can hit the
 // public registries. The lock is never held across network I/O.
 func (r *Releases) Refresh(ctx context.Context) {
+	if ctx.Err() != nil {
+		return
+	}
 	r.mu.Lock()
 	if done := r.running; done != nil {
 		r.mu.Unlock()
@@ -178,6 +208,7 @@ func (r *Releases) Refresh(ctx context.Context) {
 	if r.cache == nil {
 		r.cache = make(map[string]Release)
 	}
+	now := time.Now()
 	pending := make(map[string]releaseSource)
 	for _, source := range releaseSources {
 		info := r.cache[source.url]
@@ -185,7 +216,7 @@ func (r *Releases) Refresh(ctx context.Context) {
 		if info.Error != "" {
 			ttl = time.Minute
 		}
-		if checked, err := time.Parse(time.RFC3339, info.CheckedAt); err != nil || time.Since(checked) >= ttl {
+		if checked, err := time.Parse(time.RFC3339, info.CheckedAt); err != nil || checked.After(now) || now.Sub(checked) >= ttl {
 			pending[source.url] = source
 		}
 	}
@@ -197,6 +228,9 @@ func (r *Releases) Refresh(ctx context.Context) {
 		r.mu.Unlock()
 	}()
 
+	if len(pending) == 0 {
+		return
+	}
 	bounded, cancel := context.WithTimeout(ctx, 25*time.Second)
 	defer cancel()
 	client := &http.Client{
@@ -209,7 +243,11 @@ func (r *Releases) Refresh(ctx context.Context) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			slots <- struct{}{}
+			select {
+			case slots <- struct{}{}:
+			case <-ctx.Done():
+				return
+			}
 			defer func() { <-slots }()
 			version, failure := fetchRelease(bounded, client, source)
 			if ctx.Err() != nil {
@@ -227,6 +265,11 @@ func (r *Releases) Refresh(ctx context.Context) {
 		}()
 	}
 	wg.Wait()
+	if r.Store != nil && ctx.Err() == nil {
+		if err := r.save(ctx); err != nil && r.Logger != nil {
+			r.Logger.Warn("client_release_cache_write_failed", "error", err)
+		}
+	}
 }
 
 func fetchRelease(ctx context.Context, client *http.Client, source releaseSource) (string, string) {
@@ -249,8 +292,12 @@ func fetchRelease(ctx context.Context, client *http.Client, source releaseSource
 		return "", "invalid_response"
 	}
 	version := strings.TrimPrefix(strings.TrimSpace(source.parse(data)), "v")
-	if len(version) > 64 || !semver.IsValid("v"+version) || strings.Count(version, ".") < 2 {
+	if !validReleaseVersion(version) {
 		return "", "invalid_version"
 	}
 	return version, ""
+}
+
+func validReleaseVersion(version string) bool {
+	return len(version) <= 64 && semver.IsValid("v"+version) && strings.Count(version, ".") >= 2
 }

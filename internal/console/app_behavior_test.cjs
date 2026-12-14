@@ -64,9 +64,14 @@ function loadConsole() {
     querySelector(selector) { return this.querySelectorAll(selector)[0] || null; }
   }
   const requests = [];
+  const intervals = new Set();
   const context = {
     document, console,
-    window: { location: { pathname: '/gateway/console/' } },
+    window: {
+      location: { pathname: '/gateway/console/' },
+      setInterval(tick) { intervals.add(tick); return tick; },
+      clearInterval(tick) { intervals.delete(tick); }
+    },
     fetch(url, options) {
       return new Promise((resolve, reject) => requests.push({
         url, options, reject,
@@ -77,7 +82,7 @@ function loadConsole() {
   const marker = /  if \(document\.readyState === 'loading'\)/;
   assert.match(original, marker, 'bootstrap marker must be unique and present');
   const instrumented = original.replace(marker, `globalThis.consoleUnderTest={state,els,FIELDS,CHOICE_LABELS,RESOURCES,breakerLineCell,breakerResetTarget,
-    checkClientVersions,renderProfiles,attemptResponseCell,runProbeSweep,probeUpstreamNow,probeChannelNow,probeScheduleText,probeBadge,resetLines,lineDetailRow,LINE_LEADING_MODEL,actionCell,buildField,createKeysField,createModelPicker,upstreamAPILabel,
+    checkClientVersions,renderProfiles,showSettingsView,policyField,attemptResponseCell,runProbeSweep,probeUpstreamNow,probeChannelNow,probeScheduleText,probeBadge,resetLines,lineDetailRow,LINE_LEADING_MODEL,actionCell,buildField,createKeysField,createModelPicker,upstreamAPILabel,
     openUpstreamHelp,closeUpstreamHelp,upstreamHelpKeydown,renderUpstreamHelp,renderBreakers,
     duplicateUpstream,copyUpstream,nextCopyName,openConfirm,closeConfirm,runConfirm,
     bindRequestPager,renderRequestPager,requestPages,requestsQuery,goToRequestPage,applyRequestLog,requestStatusBadge,
@@ -126,7 +131,7 @@ function loadConsole() {
   ui.els.confirmFeedback = new Node('p');
   ui.els.confirmSubmit = button('确定');
   ui.els.confirmCancel = button('取消');
-  return { ui, effects, requests, document, siteButtons, channelButtons, button, Node };
+  return { ui, effects, requests, intervals, document, siteButtons, channelButtons, button, Node };
 }
 
 function plain(value) { return JSON.parse(JSON.stringify(value)); }
@@ -135,10 +140,11 @@ function event(key, shiftKey = false) {
 }
 
 async function testClientVersions() {
-  const { ui, effects, requests, button, Node } = loadConsole();
+  const { ui, effects, requests, intervals, document, button, Node } = loadConsole();
   const profiles = [
     { id: 'codex', name: 'Codex CLI', confidence: 'verified', headers: { 'User-Agent': 'sample' } },
-    { id: 'omp', name: 'Oh My Pi', confidence: 'passthrough' }
+    { id: 'omp', name: 'Oh My Pi', confidence: 'passthrough' },
+    { id: 'fluxgate', name: 'Fluxgate 统一版本', confidence: 'gateway', headers: { 'User-Agent': 'Fluxgate/abc1234' } }
   ];
   ui.els.profilesCheck = button('检查最新版本');
   ui.els.profilesBody = new Node('tbody');
@@ -150,7 +156,10 @@ async function testClientVersions() {
   assert.equal(requests.length, 0);
   const field = ui.buildField('upstreams', { name: 'client_profile', kind: 'text' }, { client_profile: 'codex' });
   assert.match(field.input.textContent, /Oh My Pi（原样透传）/);
+  assert.match(field.input.textContent, /Fluxgate 统一版本（网关自身）/);
   assert.equal(field.read(), 'codex');
+  field.input.value = 'fluxgate';
+  assert.equal(field.read(), 'fluxgate');
   field.input.value = '';
   assert.equal(field.read(), '', 'selecting no preset must clear the saved value');
 
@@ -162,7 +171,7 @@ async function testClientVersions() {
   assert.equal(requests[0].options.method, 'POST');
   assert.deepEqual(JSON.parse(requests[0].options.body), {});
   ui.state.configuration = { client_profiles: profiles, resources: { upstreams: ['refreshed'] } };
-  ui.state.expanded.profiles = { omp: true };
+  ui.state.expanded.profiles = { omp: true, fluxgate: true };
   const versions = { codex: { version: '0.170.1' }, omp: { version: '2.3.4', error: 'unreachable',
     source: 'https://registry.example/omp', checked_at: '2026-01-01T02:00:00Z', fetched_at: '2026-01-01T01:00:00Z' } };
   requests[0].respond(200, { client_versions: versions });
@@ -174,16 +183,71 @@ async function testClientVersions() {
   assert.match(ui.els.profilesBody.textContent, /0\.170\.1/);
   assert.match(ui.els.profilesBody.textContent, /2\.3\.4上次结果/);
   assert.match(ui.els.profilesBody.textContent, /上次成功/);
+  assert.match(ui.els.profilesBody.textContent, /本地构建/);
+  assert.match(ui.els.profilesBody.textContent, /Fluxgate\/abc1234/);
+  assert.doesNotMatch(ui.els.profilesBody.textContent, /未检查/);
   assert.match(ui.els.profilesBody.textContent, /registry.example/);
   assert.match(ui.els.profilesBody.textContent, /无法连接发布源/);
   assert.match(effects.banners.at(-1).detail, /1 \/ 2/);
   assert.match(ui.attemptResponseCell({response: '{"code":"client_not_allowed"}'}).textContent, /升级实际客户端/);
 
+  const reference = ui.policyField({ key: 'gateway.client_releases.reference', kind: 'choice', choices: ['none', 'codex', 'omp'] }, 'omp');
+  assert.match(reference.wrapper.textContent, /不发送参考版本Codex CLIOh My Pi/);
+  assert.equal(reference.read(), 'omp');
+  const automatic = ui.policyField({ key: 'gateway.client_releases.automatic', kind: 'bool' }, true);
+  assert.equal(automatic.read(), true);
+  ui.state.configuration.policy = { 'gateway.client_releases.reference': 'omp', 'gateway.client_releases.automatic': true };
+  const snapshot = version => ({
+    client_profiles: profiles.map(item => item.id === 'fluxgate' ? { ...item,
+      headers: { ...item.headers, 'X-Fluxgate-Release-Reference': 'omp/' + version } } : item),
+    client_versions: { codex: { version: '0.170.1' }, omp: { version } }
+  });
   const retry = ui.checkClientVersions();
-  requests.at(-1).respond(200, { client_versions: { codex: { version: '0.170.1' }, omp: { version: '2.3.5' } } });
+  requests.at(-1).respond(200, snapshot('2.3.5'));
   await retry;
   assert.match(effects.notices.at(-1), /2 \/ 2/);
+  assert.match(ui.els.profilesMeta.textContent, /每小时自动检查/);
+  assert.match(ui.els.profilesBody.textContent, /2\.3\.5参考 omp/);
+  assert.match(ui.els.profilesBody.textContent, /X-Fluxgate-Release-Referenceomp\/2\.3\.5/);
   assert.doesNotMatch(ui.els.profilesBody.textContent, /上次结果/);
+  ui.state.view = 'settings';
+  ui.els.settingsPanels = [];
+  ui.els.settingsNav = new Node('nav');
+  ui.state.configuration.policy['gateway.client_releases.automatic'] = false;
+  ui.showSettingsView('profiles');
+  assert.equal(intervals.size, 1);
+  assert.equal(requests.length, 2, 'disabled automatic checks skip polling');
+  ui.state.configuration.policy['gateway.client_releases.automatic'] = true;
+  document.hidden = true;
+  ui.state.timer();
+  assert.equal(requests.length, 2, 'hidden tabs do not poll');
+  document.hidden = false;
+  const poll = ui.state.timer();
+  ui.state.timer();
+  assert.equal(requests.length, 3, 'only one cache read can be active');
+  assert.equal(requests.at(-1).url, '/gateway/management/client-profiles/versions');
+  assert.equal(requests.at(-1).options.method, 'GET');
+  requests.at(-1).respond(200, snapshot('2.3.6'));
+  await poll;
+  assert.match(ui.els.profilesBody.textContent, /2\.3\.6参考 omp/);
+  assert.match(ui.els.profilesBody.textContent, /X-Fluxgate-Release-Referenceomp\/2\.3\.6/);
+
+  const late = ui.state.timer();
+  const oldRequest = requests.at(-1);
+  const manual = ui.checkClientVersions();
+  requests.at(-1).respond(200, snapshot('2.3.7'));
+  await manual;
+  oldRequest.respond(200, snapshot('2.3.6'));
+  await late;
+  assert.match(ui.els.profilesBody.textContent, /2\.3\.7参考 omp/);
+  const leaving = ui.state.timer();
+  ui.showSettingsView('policy');
+  assert.equal(intervals.size, 0);
+  assert.equal(ui.state.timer, null);
+  requests.at(-1).respond(200, snapshot('2.3.8'));
+  await leaving;
+  assert.equal(ui.state.configuration.client_versions.omp.version, '2.3.7');
+
   const denied = ui.checkClientVersions();
   requests.at(-1).respond(401, {});
   await denied;

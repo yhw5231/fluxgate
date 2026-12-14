@@ -1049,7 +1049,7 @@ func TestUpstreamStoresTheClientFingerprintPreset(t *testing.T) {
 	}
 
 	for _, pair := range []struct{ input, want string }{
-		{"oh-my-pi", "omp"}, {"Codex VS Code", "codex-vscode"}, {"grok", "grok-cli"}, {"", ""},
+		{"Fluxgate", "fluxgate"}, {"oh-my-pi", "omp"}, {"Codex VS Code", "codex-vscode"}, {"grok", "grok-cli"}, {"", ""},
 	} {
 		if _, err := store.UpdateResource(ctx, "upstreams", siteID, map[string]any{"client_profile": pair.input}); err != nil {
 			t.Fatalf("UpdateResource(%q) error = %v", pair.input, err)

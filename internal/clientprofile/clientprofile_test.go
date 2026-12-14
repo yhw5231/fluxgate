@@ -1,6 +1,7 @@
 package clientprofile
 
 import (
+	"maps"
 	"net/http"
 	"regexp"
 	"strings"
@@ -11,6 +12,7 @@ import (
 // preset that is dropped, renamed, or reordered fails a test rather than
 // quietly changing what an existing configuration means.
 var supportedClients = []string{
+	"fluxgate",
 	"claude-code", "codex", "openclaw", "pi", "opencode", "ohmyopencode",
 	"kilo-code", "roocode", "cline", "crush", "droid", "qwencode", "hermes",
 	"zcode", "qoder", "kimi-code", "craft-agent", "trae", "github-copilot",
@@ -73,7 +75,7 @@ func TestCatalogPutsStarredClientsFirst(t *testing.T) {
 func TestHeaderSanity(t *testing.T) {
 	valid := map[string]bool{
 		ConfidenceVerified: true, ConfidencePartial: true, ConfidenceUnverified: true,
-		ConfidencePassthrough: true,
+		ConfidencePassthrough: true, ConfidenceGateway: true,
 	}
 	for _, profile := range profiles {
 		if !valid[profile.Confidence] {
@@ -206,9 +208,9 @@ func TestLookupReturnsACopy(t *testing.T) {
 	if !ok {
 		t.Fatal("codex is missing")
 	}
-	original := profiles[0].Headers
 	profile.Headers["injected"] = "1"
-	if _, changed := original["injected"]; changed {
+	original, _ := Lookup("codex")
+	if _, changed := original.Headers["injected"]; changed {
 		t.Fatal("a caller changed the shared preset through Lookup")
 	}
 	catalog := Catalog()
@@ -261,5 +263,46 @@ func TestForwardHeadersPreservesNativeMetadata(t *testing.T) {
 	}
 	if got := ForwardHeaders("opencode", http.Header{"User-Agent": {"opencode-other/2.0.0"}}); len(got) == 0 {
 		t.Error("unrelated product unexpectedly matched OpenCode")
+	}
+}
+
+func TestGatewayIdentityAcrossHeaderFormats(t *testing.T) {
+	profile, ok := Lookup("fluxgate")
+	if !ok || profile.Confidence != ConfidenceGateway || profile.Headers["X-Client-Version"] == "" {
+		t.Fatal("missing local build identity in the console catalog")
+	}
+	configured := map[string]string{
+		"user-agent": "outdated", "USER-AGENT": "also outdated", "X-Client-Version": "old",
+		"editor-plugin-version": "old", "X-Stainless-Package-Version": "old", "X-Cursor-Client-Version": "old",
+		"X-Api-Version": "api", "Anthropic-Version": "protocol", "X-Session-Id": "session", "X-Custom": "custom",
+	}
+	out := make(http.Header)
+	for key, value := range configured {
+		out[key] = []string{value}
+	}
+	var releases Releases
+	releases.SetGatewayHeaders(out)
+	want := maps.Clone(profile.Headers)
+	for _, key := range []string{"X-Api-Version", "Anthropic-Version", "X-Session-Id", "X-Custom"} {
+		want[key] = configured[key]
+	}
+	if len(out) != len(want) {
+		t.Fatalf("unexpected headers: %v", out)
+	}
+	for key, value := range want {
+		if values := out.Values(key); len(values) != 1 || values[0] != value {
+			t.Errorf("%s = %v, want one %q", key, values, value)
+		}
+	}
+	if got := releases.ModelHeaders(" Fluxgate ", configured); !maps.Equal(got, want) {
+		t.Errorf("model headers = %v, want %v", got, want)
+	}
+	if configured["user-agent"] != "outdated" || configured["X-Client-Version"] != "old" {
+		t.Fatal("mutated upstream configuration")
+	}
+	for _, id := range []string{"", "omp"} {
+		if got := releases.ModelHeaders(id, configured); !maps.Equal(got, configured) {
+			t.Errorf("%q modified pass-through headers", id)
+		}
 	}
 }
