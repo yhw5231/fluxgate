@@ -17,6 +17,7 @@ import (
 	"github.com/yhw5231/fluxgate/internal/admin"
 	"github.com/yhw5231/fluxgate/internal/api"
 	"github.com/yhw5231/fluxgate/internal/breaker"
+	"github.com/yhw5231/fluxgate/internal/clientprofile"
 	"github.com/yhw5231/fluxgate/internal/concurrency"
 	"github.com/yhw5231/fluxgate/internal/config"
 	"github.com/yhw5231/fluxgate/internal/domain"
@@ -334,6 +335,7 @@ func run(parent context.Context, logger *slog.Logger) error {
 		Traffic:             trafficMeter,
 		TrafficLocation:     trafficLocation,
 		PoolHTTP:            poolHTTP,
+		ClientReleases:      clientprofile.Releases{Transport: baseTransport},
 		Prober:              &upstream.Client{Pool: transportPool},
 		Probes:              probeService,
 		PinStore:            persistentStore,

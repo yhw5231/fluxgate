@@ -15,6 +15,7 @@ var supportedClients = []string{
 	"kilo-code", "roocode", "cline", "crush", "droid", "qwencode", "hermes",
 	"zcode", "qoder", "kimi-code", "craft-agent", "trae", "github-copilot",
 	"workbuddy", "cursor", "deepseek-harness", "mimo-code",
+	"codex-desktop", "codex-tui", "codex-vscode", "omp", "grok-cli",
 }
 
 // forbiddenHeaders are the headers a preset must never carry: the gateway, the
@@ -72,12 +73,17 @@ func TestCatalogPutsStarredClientsFirst(t *testing.T) {
 func TestHeaderSanity(t *testing.T) {
 	valid := map[string]bool{
 		ConfidenceVerified: true, ConfidencePartial: true, ConfidenceUnverified: true,
+		ConfidencePassthrough: true,
 	}
 	for _, profile := range profiles {
 		if !valid[profile.Confidence] {
 			t.Fatalf("preset %q has confidence %q", profile.ID, profile.Confidence)
 		}
-		if profile.Confidence != ConfidenceUnverified && len(profile.Headers) == 0 {
+		if profile.Confidence == ConfidencePassthrough {
+			if len(profile.Headers)+len(profile.Dynamic) != 0 || Headers(profile.ID) != nil {
+				t.Fatalf("pass-through profile %q supplies headers", profile.ID)
+			}
+		} else if profile.Confidence != ConfidenceUnverified && len(profile.Headers) == 0 {
 			t.Fatalf("preset %q is %s but carries no headers", profile.ID, profile.Confidence)
 		}
 		if profile.Confidence != ConfidenceVerified && strings.TrimSpace(profile.Note) == "" {
@@ -234,5 +240,26 @@ func TestSameHeaderReference(t *testing.T) {
 	}
 	if _, ok := sameHeader("same:"); ok {
 		t.Fatal("an empty reference is not a reference")
+	}
+}
+
+func TestForwardHeadersPreservesNativeMetadata(t *testing.T) {
+	for id, userAgent := range map[string]string{
+		"codex": "codex_cli_rs/0.160.0 (Linux)", "codex-cli": "codex-tui/0.160.0",
+		"opencode": "OpenCode/2.4.0", "oh-my-opencode": "opencode/2.0.1",
+		"pi": "pi (linux)", "deepseek-harness": "deepseek-harness/0.3.0",
+		"zcode": "ZCode/4.0.0", "kilo": "Kilo-Code/8.0.0", "roo": "RooCode/4.0.0",
+		"cline": "Cline/5.0.0", "trae": "Trae/3.0.0", "copilot": "GitHubCopilotChat/0.50.0",
+		"codex-desktop": "", "codex-vscode": "", "grok-cli": "", "omp": "", "codex-tui": "",
+	} {
+		if got := ForwardHeaders(id, http.Header{"User-Agent": {userAgent}}); got != nil {
+			t.Errorf("%q should leave %q intact, got %v", id, userAgent, got)
+		}
+	}
+	if got := ForwardHeaders("cursor", http.Header{"X-Cursor-Client-Version": {"3.0.0"}}); got != nil {
+		t.Errorf("Cursor replaced native headers: %v", got)
+	}
+	if got := ForwardHeaders("opencode", http.Header{"User-Agent": {"opencode-other/2.0.0"}}); len(got) == 0 {
+		t.Error("unrelated product unexpectedly matched OpenCode")
 	}
 }

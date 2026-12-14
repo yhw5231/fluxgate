@@ -227,6 +227,7 @@
 
     // The client fingerprint catalog: the gateway owns the presets, this view
     // only lays them out with the evidence each one records.
+    els.profilesCheck = $('profiles-check-versions');
     els.profilesMeta = document.querySelector('[data-profiles-meta]');
     els.profilesBody = document.querySelector('[data-profiles-body]');
     els.profilesEmpty = document.querySelector('[data-profiles-empty]');
@@ -462,11 +463,10 @@
    * 声明，所以下拉里显示的是预设名与它被核实的程度。 */
   function clientProfileOptions() {
     var catalog = (state.configuration && state.configuration.client_profiles) || [];
-    var confidence = { verified: '已核实', partial: '部分核实', unverified: '未核实' };
     return catalog.map(function (profile) {
       var label = (profile.starred ? '★ ' : '') + (profile.name || profile.id);
-      if (profile.confidence && confidence[profile.confidence]) {
-        label += '（' + confidence[profile.confidence] + '）';
+      if (PROFILE_CONFIDENCE[profile.confidence]) {
+        label += '（' + PROFILE_CONFIDENCE[profile.confidence].label + '）';
       }
       return { value: profile.id, label: label };
     });
@@ -531,7 +531,8 @@
       custom_headers: { label: '请求头', type: 'json', placeholder: '{"X-Custom": "value"}', help: 'JSON 对象，会附加到发往这个上游的每个请求上；和预设同名时以这里的值为准，值留空表示去掉预设里的那个头。' },
       client_profile: {
         label: '客户端指纹', type: 'select', options: clientProfileOptions,
-        help: '以哪种客户端的身份访问这个上游：预设会带上该客户端的 UA 与协议头，让上游按该客户端处理（版本、鉴权头由网关按密钥注入，预设里没有鉴权头）。留空表示原样转发调用方的请求头。'
+        blankIsValue: true, blankLabel: '原样透传（不使用预设）',
+        help: '留空或选择透传项可保留客户端原始版本和会话信息。其他预设可能覆盖调用方的请求头，自定义请求头优先。可在「设置 → 客户端指纹」查询发布版本。'
       },
       pool_id: {
         label: '代理池', type: 'select', options: poolCandidates,
@@ -3604,6 +3605,7 @@
    */
 
   var PROFILE_CONFIDENCE = {
+    passthrough: { label: '原样透传', variant: 'muted' },
     verified: { label: '已核实', variant: 'success' },
     partial: { label: '部分核实', variant: 'warning' },
     unverified: { label: '未核实', variant: 'muted' }
@@ -3621,14 +3623,67 @@
     return text.slice(0, limit - 1) + '…';
   }
 
-  function profileDetail(profile) {
+  function checkClientVersions() {
+    var button = els.profilesCheck;
+    if (button.disabled || !state.configuration) { return; }
+    setSubmitting(button, true);
+    return post('/management/client-profiles/versions', {}).then(function (result) {
+      if (result.status === 401) {
+        showAuth('登录状态已失效，请重新登录后继续。');
+        return;
+      }
+      if (!state.configuration) { return; }
+      var versions = result.body && result.body.client_versions;
+      if (!result.ok || !versions) {
+        showBanner('版本检查失败', errorMessage(result.body, '无法获取客户端版本。'));
+        return;
+      }
+      state.configuration.client_versions = versions;
+      renderProfiles();
+      var ids = Object.keys(versions);
+      var successes = ids.filter(function (id) { return versions[id].version && !versions[id].error; }).length;
+      var message = successes + ' / ' + ids.length + ' 个客户端已有发布版本（含缓存）。';
+      if (successes < ids.length) {
+        showBanner('部分版本未能获取', message + '展开对应行可查看原因。');
+      } else {
+        showNotice(message);
+      }
+    }).catch(function (err) {
+      showBanner('无法连接网关', String(err));
+    }).finally(function () {
+      setSubmitting(button, false, '检查最新版本');
+    });
+  }
+
+  function profileVersionCell(release) {
+    var node = element('span', 'profile-version');
+    if (release.version) { node.appendChild(element('span', 'mono', release.version)); }
+    if (release.error) {
+      node.appendChild(badge(release.version ? '上次结果' : '查询失败', 'warning'));
+    } else if (!release.version) {
+      node.appendChild(element('span', 'cell-muted', '未检查'));
+    }
+    return node;
+  }
+
+  function profileDetail(profile, release) {
     var wrapper = element('div', 'detail-panel');
     var facts = element('div', 'detail-facts');
     facts.appendChild(detailFact('ID', profile.id || '—'));
     facts.appendChild(detailFact('静态头', String(profile.headers ? Object.keys(profile.headers).length : 0)));
     var dynamicNames = profile.dynamic ? Object.keys(profile.dynamic) : [];
     facts.appendChild(detailFact('动态头', dynamicNames.length ? dynamicNames.join(', ') : '—'));
+    if (release.checked_at) { facts.appendChild(detailFact('最近检查', formatTimestamp(release.checked_at))); }
+    if (release.fetched_at) { facts.appendChild(detailFact('上次成功', formatTimestamp(release.fetched_at))); }
     wrapper.appendChild(facts);
+    if (release.source) {
+      wrapper.appendChild(element('p', 'detail-note', '版本来源：' + release.source));
+    }
+    if (release.error) {
+      var reasons = { unreachable: '无法连接发布源或连接超时', invalid_response: '响应过大或读取失败',
+        invalid_source: '发布源地址无效', invalid_version: '未找到有效版本号' };
+      wrapper.appendChild(element('p', 'detail-note', '检查失败：' + (reasons[release.error] || release.error)));
+    }
 
     if (profile.headers && Object.keys(profile.headers).length) {
       var table = element('table', 'detail-table');
@@ -3697,6 +3752,8 @@
       nameCell.appendChild(id);
       row.appendChild(nameCell);
 
+      var release = (state.configuration.client_versions || {})[key] || {};
+      cell(row, profileVersionCell(release));
       var confidence = PROFILE_CONFIDENCE[profile.confidence]
         || { label: text(profile.confidence), variant: 'muted' };
       cell(row, badge(confidence.label, confidence.variant));
@@ -3710,7 +3767,7 @@
       els.profilesBody.appendChild(row);
 
       if (expanded) {
-        els.profilesBody.appendChild(detailRow(5, profileDetail(profile)));
+        els.profilesBody.appendChild(detailRow(6, profileDetail(profile, release)));
       }
     });
   }
@@ -4192,6 +4249,9 @@
       var node = element('span', 'mono request-response', response);
       td.appendChild(node);
       td.appendChild(copyCellButton(response, '复制上游返回'));
+      if (response.indexOf('client_not_allowed') !== -1) {
+        td.appendChild(element('p', 'detail-note', '请核对上游允许的客户端和交互方式。在「设置 → 客户端指纹」查看发布版本，升级实际客户端并检查是否有请求头覆盖其版本。'));
+      }
       return td;
     }
     var failure = String(attempt.error || '').trim();
@@ -6620,6 +6680,7 @@
     if (els.probesRunAll) {
       els.probesRunAll.addEventListener('click', function () { runProbeSweep(); });
     }
+    if (els.profilesCheck) { els.profilesCheck.addEventListener('click', checkClientVersions); }
     if (els.probesClear) {
       els.probesClear.addEventListener('click', clearProbeLog);
     }

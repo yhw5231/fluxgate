@@ -1075,6 +1075,9 @@ func canonicalChoice(column Column, value string) (string, error) {
 	if len(column.Choices) == 0 {
 		return value, nil
 	}
+	if column.Name == "client_profile" {
+		value = clientprofile.Normalize(value)
+	}
 	for _, allowed := range column.Choices {
 		if strings.EqualFold(allowed, value) {
 			return allowed, nil

@@ -79,7 +79,7 @@ var profiles = []Profile{
 		Note: "pi = Earendil Works（作者 Mario Zechner / badlogic）的编码 agent，仓库 github.com/earendil-works/pi，LLM 客户端库 @earendil-works/pi-ai。核心静态指纹是 User-Agent: pi (<os.platform()> <os.release()>; <arch>)，不含 pi 自身版本号——上面的 win32 取值是本机 Windows 形态，换平台请照此格式改。已验证它不发 HTTP-Referer / X-Title。另有两条按凭据切换的伪装路径（未写进预设，需要时用渠道自定义头覆盖）：走 Anthropic OAuth（sk-ant-oat…）时 user-agent 换成 claude-cli/2.1.280 + x-app: cli + anthropic-beta: claude-code-20250219,oauth-2025-04-20；走 Codex 时 originator: pi + OpenAI-Beta: responses=experimental + chatgpt-account-id。鉴权头由网关注入。",
 	},
 	{
-		ID: "opencode", Name: "opencode", Confidence: ConfidenceVerified,
+		ID: "opencode", Name: "OpenCode", Confidence: ConfidenceVerified,
 		Headers: map[string]string{
 			"User-Agent": "opencode/1.18.34",
 		},
@@ -92,7 +92,7 @@ var profiles = []Profile{
 			"https://raw.githubusercontent.com/sst/opencode/dev/packages/opencode/src/session/llm/request.ts",
 			"https://raw.githubusercontent.com/sst/opencode/dev/packages/opencode/src/provider/provider.ts",
 		},
-		Note: "官方源码取证（默认分支 dev）：模型请求的全局 UA 常量是 opencode/<InstallationVersion>（本仓 package.json 为 1.18.34），注意它与 installation/index.ts 里用于安装升级类请求的 opencode/<channel>/<version>/<client> 不是同一个。会话头 x-opencode-session-id 每个请求都发，第三方 provider 另发 x-session-affinity 与 X-Session-Id（真实取值形如 ses_xxx，这里统一按每请求 UUID 生成且三头同值）。仅自家 provider（providerID 以 opencode 开头）才发 x-opencode-project / x-opencode-session / x-opencode-request / x-opencode-client，子代理才发 x-opencode-parent-session-id / x-parent-session-id，github-copilot 才发 x-initiator，故均未写进预设；第三方 provider 的归因头也按线路不同（llmgateway 用 HTTP-Referer: https://opencode.ai/ + X-Title: opencode + X-Source: opencode，openrouter/zenmux 用前两个，nvidia 再加 X-BILLING-INVOKE-ORIGIN: OpenCode，vercel 用小写 http-referer/x-title）。另注意 x-opencode-directory / x-opencode-workspace / x-opencode-ticket 等是 opencode HTTP server 的内部头，不发给模型 API。",
+		Note: "静态预设记录的是 1.x 版本，转发原生 OpenCode 请求时保留客户端自己的版本和会话。官方源码取证（默认分支 dev）：模型请求的全局 UA 常量是 opencode/<InstallationVersion>（本仓 package.json 为 1.18.34），注意它与 installation/index.ts 里用于安装升级类请求的 opencode/<channel>/<version>/<client> 不是同一个。会话头 x-opencode-session-id 每个请求都发，第三方 provider 另发 x-session-affinity 与 X-Session-Id（真实取值形如 ses_xxx，这里统一按每请求 UUID 生成且三头同值）。仅自家 provider（providerID 以 opencode 开头）才发 x-opencode-project / x-opencode-session / x-opencode-request / x-opencode-client，子代理才发 x-opencode-parent-session-id / x-parent-session-id，github-copilot 才发 x-initiator，故均未写进预设；第三方 provider 的归因头也按线路不同（llmgateway 用 HTTP-Referer: https://opencode.ai/ + X-Title: opencode + X-Source: opencode，openrouter/zenmux 用前两个，nvidia 再加 X-BILLING-INVOKE-ORIGIN: OpenCode，vercel 用小写 http-referer/x-title）。另注意 x-opencode-directory / x-opencode-workspace / x-opencode-ticket 等是 opencode HTTP server 的内部头，不发给模型 API。",
 	},
 	{
 		ID: "ohmyopencode", Name: "oh-my-opencode", Confidence: ConfidencePartial,
@@ -109,7 +109,7 @@ var profiles = []Profile{
 			"https://raw.githubusercontent.com/code-yeongyu/oh-my-openagent/dev/docs/reference/omo-ai-publishing.md",
 			"https://registry.npmjs.org/oh-my-opencode",
 		},
-		Note: "oh-my-opencode（npm 包 oh-my-opencode，最新 5.1.19；仓库 code-yeongyu/oh-my-openagent，自称 OMO）不是独立客户端：它主要以 OpenCode 插件形态运行，模型请求由 OpenCode 本体发出，因此指纹就是 opencode 的那一套（含 User-Agent: opencode/<版本>）——本预设照抄 opencode 预设，符合事实而非猜测。OMO 唯一自己加的头是插件 chat.headers 钩子：仅当 provider 为 github-copilot / github-copilot-enterprise 且该 user 消息带 OMO 内部标记时写 x-initiator: agent，故未写进预设。另有原生形态 omo-ai（spawn 被钉死的 @code-yeongyu/senpi 引擎），品牌 profile 声明 userAgent/originator 为 omo，但引擎不在公开仓库内、具体落到哪个头名未取证，故整体标 partial。",
+		Note: "在线版本指插件版本，独立于 OpenCode 主程序。oh-my-opencode（npm 包 oh-my-opencode，最新 5.1.19；仓库 code-yeongyu/oh-my-openagent，自称 OMO）不是独立客户端：它主要以 OpenCode 插件形态运行，模型请求由 OpenCode 本体发出，因此指纹就是 opencode 的那一套（含 User-Agent: opencode/<版本>）——本预设照抄 opencode 预设，符合事实而非猜测。OMO 唯一自己加的头是插件 chat.headers 钩子：仅当 provider 为 github-copilot / github-copilot-enterprise 且该 user 消息带 OMO 内部标记时写 x-initiator: agent，故未写进预设。另有原生形态 omo-ai（spawn 被钉死的 @code-yeongyu/senpi 引擎），品牌 profile 声明 userAgent/originator 为 omo，但引擎不在公开仓库内、具体落到哪个头名未取证，故整体标 partial。",
 	},
 	{
 		ID: "kilo-code", Name: "Kilo Code", Confidence: ConfidenceVerified,
@@ -316,7 +316,7 @@ var profiles = []Profile{
 			"https://github.com/connectedGraph/trae2api-web/blob/main/internal/upstream/headers.go",
 			"https://github.com/autumnsentiment/Trae2api-cn/blob/main/src/trae_client.py",
 		},
-		Note: "Trae / TRAE SOLO（字节跳动，闭源 IDE）没有官方源码，头来自两个独立三方项目（trae2api-web 的 Go 头表标注「实测必须」、Trae2api-cn 的 Python build_headers()），两处 UA 规则与 X-App-Id 完全一致可交叉印证，但同一客户端不同版本/线路的头并不统一，故标 partial；这里按 SOLO 网关那一组做默认（UA Trae/0.1.52，IDE 线路为 Trae/3.3.67）。未写进预设的是账号与设备态：Authorization: Cloud-IDE-JWT <jwt>、X-Cloudide-Token / X-Ide-Token（同 JWT）、X-Uid、X-Machine-Id / X-Device-Id（设备指纹）——由网关按 key 注入或按需用自定义头补。注意字节开源的 bytedance/trae-agent 是另一款产品，不设任何自有 UA，不能代表 Trae IDE。",
+		Note: "在线版本取自 Windows x64 中国区发布通道。Trae / TRAE SOLO（字节跳动，闭源 IDE）没有官方源码，头来自两个独立三方项目（trae2api-web 的 Go 头表标注「实测必须」、Trae2api-cn 的 Python build_headers()），两处 UA 规则与 X-App-Id 完全一致可交叉印证，但同一客户端不同版本/线路的头并不统一，故标 partial；这里按 SOLO 网关那一组做默认（UA Trae/0.1.52，IDE 线路为 Trae/3.3.67）。未写进预设的是账号与设备态：Authorization: Cloud-IDE-JWT <jwt>、X-Cloudide-Token / X-Ide-Token（同 JWT）、X-Uid、X-Machine-Id / X-Device-Id（设备指纹）——由网关按 key 注入或按需用自定义头补。注意字节开源的 bytedance/trae-agent 是另一款产品，不设任何自有 UA，不能代表 Trae IDE。",
 	},
 	{
 		ID: "github-copilot", Name: "GitHub Copilot", Confidence: ConfidenceVerified,
@@ -341,7 +341,7 @@ var profiles = []Profile{
 			"https://raw.githubusercontent.com/microsoft/vscode-copilot-chat/main/src/platform/networking/node/baseFetchFetcher.ts",
 			"https://github.com/github/copilot.vim（release 分支内置 @github/copilot-language-server 1.408.0 打包产物）",
 		},
-		Note: "两处公开源码取证：(1) microsoft/vscode-copilot-chat 扩展的 CAPI 头——User-Agent: GitHubCopilotChat/<扩展版本>、X-Request-Id、OpenAI-Intent、X-GitHub-Api-Version、X-Interaction-Id/Type、X-Agent-Task-Id、X-Initiator、Copilot-Vision-Request，以及 X-VSCode-User-Agent-Library-Version: <fetcher 库名>；(2) copilot.vim 内置的 copilot-language-server 1.408.0 产物里 editorVersionHeaders 生成的 Editor-Version / Editor-Plugin-Version / Copilot-Language-Server-Version（格式均为 name/version）与 Copilot-Integration-Id（取值 vscode-chat / vscode-chat-dev / vscode-nl / code-oss / jetbrains-chat 等）。Editor-Version 与 Editor-Plugin-Version 随编辑器版本变化（上面取 VS Code 1.104.0 + copilot-chat 0.34.0）；X-Request-Id 每请求一个 UUID；鉴权 Authorization: Bearer <copilot_token> 由网关按渠道 key 注入。未写进预设的条件头：Copilot-Vision-Request: true（仅含图片的请求）、X-Interaction-Id / X-Agent-Task-Id（每轮交互与子代理）、VScode-SessionId / Vscode-MachineId（会话与设备态）、Request-Hmac（仅 dev 构建）。端点：api.githubcopilot.com、copilot-proxy.githubusercontent.com。",
+		Note: "在线版本指 VS Code Marketplace 的 Copilot Chat 扩展，可能包含预发布版。两处公开源码取证：(1) microsoft/vscode-copilot-chat 扩展的 CAPI 头——User-Agent: GitHubCopilotChat/<扩展版本>、X-Request-Id、OpenAI-Intent、X-GitHub-Api-Version、X-Interaction-Id/Type、X-Agent-Task-Id、X-Initiator、Copilot-Vision-Request，以及 X-VSCode-User-Agent-Library-Version: <fetcher 库名>；(2) copilot.vim 内置的 copilot-language-server 1.408.0 产物里 editorVersionHeaders 生成的 Editor-Version / Editor-Plugin-Version / Copilot-Language-Server-Version（格式均为 name/version）与 Copilot-Integration-Id（取值 vscode-chat / vscode-chat-dev / vscode-nl / code-oss / jetbrains-chat 等）。Editor-Version 与 Editor-Plugin-Version 随编辑器版本变化（上面取 VS Code 1.104.0 + copilot-chat 0.34.0）；X-Request-Id 每请求一个 UUID；鉴权 Authorization: Bearer <copilot_token> 由网关按渠道 key 注入。未写进预设的条件头：Copilot-Vision-Request: true（仅含图片的请求）、X-Interaction-Id / X-Agent-Task-Id（每轮交互与子代理）、VScode-SessionId / Vscode-MachineId（会话与设备态）、Request-Hmac（仅 dev 构建）。端点：api.githubcopilot.com、copilot-proxy.githubusercontent.com。",
 	},
 	{
 		ID: "workbuddy", Name: "WorkBuddy", Confidence: ConfidencePartial,
@@ -366,7 +366,7 @@ var profiles = []Profile{
 			"https://unpkg.com/@magpie-community/opencode-workbuddy-auth@0.1.9/README.md",
 			"https://unpkg.com/@magpie-community/opencode-workbuddy-auth@0.1.9/index.mjs",
 		},
-		Note: "WorkBuddy = 腾讯桌面 AI 编码 agent（出自 CodeBuddy 产品线），国内版 https://copilot.tencent.com/v2、国际版 https://www.workbuddy.ai/v2，对话是 OpenAI 兼容的 <endpoint>/chat/completions 且只接受流式。User-Agent 是服务端强校验项（非 WorkBuddy/<版本> 直接报 10085）；5.5.6 取自第三方插件常量，官方客户端版本可能更高，需跟随升级。上面的头是国际版（workbuddy-ai）并集；只模拟国内版请删掉 X-Requested-With 及其后的头。证据来源是公开 npm 包对官方客户端的复刻（非腾讯官方仓库），故标 partial；X-User-Id / X-Domain 属账号态、Authorization 属鉴权，均不写进预设。拉取模型清单（GET /v3/config）用另一个 UA：CLI/2.0.0 WorkBuddy/5.5.6。",
+		Note: "在线版本取自 WinGet 目录，可能晚于厂商发布。WorkBuddy = 腾讯桌面 AI 编码 agent（出自 CodeBuddy 产品线），国内版 https://copilot.tencent.com/v2、国际版 https://www.workbuddy.ai/v2，对话是 OpenAI 兼容的 <endpoint>/chat/completions 且只接受流式。User-Agent 是服务端强校验项（非 WorkBuddy/<版本> 直接报 10085）；5.5.6 取自第三方插件常量，官方客户端版本可能更高，需跟随升级。上面的头是国际版（workbuddy-ai）并集；只模拟国内版请删掉 X-Requested-With 及其后的头。证据来源是公开 npm 包对官方客户端的复刻（非腾讯官方仓库），故标 partial；X-User-Id / X-Domain 属账号态、Authorization 属鉴权，均不写进预设。拉取模型清单（GET /v3/config）用另一个 UA：CLI/2.0.0 WorkBuddy/5.5.6。",
 	},
 	{
 		ID: "cursor", Name: "Cursor", Confidence: ConfidenceUnverified,
@@ -390,7 +390,7 @@ var profiles = []Profile{
 			"https://github.com/standardagents/composer-api/blob/main/worker/cursor.ts",
 			"https://github.com/R44VC0RP/cursor-opencode-auth/blob/main/RESEARCH.md",
 		},
-		Note: "未验证：Cursor 完全闭源，官方仓库与文档都不公开请求头，以下全部来自第三方逆向/中继项目的实测实现（standardagents/composer-api 的 cursorInternalHeaders() 与 R44VC0RP/cursor-opencode-auth 的 RESEARCH.md），故标 unverified。Content-Type: application/connect+proto 是它的真实取值，但本网关发的是 JSON，写进预设会把上游的请求体类型改坏，因此刻意不收录。同样未收录的还有整套鉴权与设备指纹头：Authorization: Bearer <jwt>（网关注入）、x-client-key（token 的 SHA-256）、x-cursor-checksum（base64url(6 字节混淆时间戳) + sha256Hex(machineId)）、x-cursor-config-version、x-session-id、x-amzn-trace-id: Root=<request-id>。已收录值的说明：x-cursor-client-os/arch/os-version 与 x-cursor-timezone 随运行环境变化（上面是第三方实现里的取值）；x-cursor-client-version 的真实当前取值未证实（2.6.22 取自第三方默认值，CLI 形态为 cli-2026.01.09-231024f 且必须与真实版本一致否则 permission_denied）；Cursor 的真实 User-Agent 无抓包证据（推测即 Connect 客户端库的 connect-es/1.6.1）。",
+		Note: "在线版本取自 Windows x64 稳定通道。未验证：Cursor 完全闭源，官方仓库与文档都不公开请求头，以下全部来自第三方逆向/中继项目的实测实现（standardagents/composer-api 的 cursorInternalHeaders() 与 R44VC0RP/cursor-opencode-auth 的 RESEARCH.md），故标 unverified。Content-Type: application/connect+proto 是它的真实取值，但本网关发的是 JSON，写进预设会把上游的请求体类型改坏，因此刻意不收录。同样未收录的还有整套鉴权与设备指纹头：Authorization: Bearer <jwt>（网关注入）、x-client-key（token 的 SHA-256）、x-cursor-checksum（base64url(6 字节混淆时间戳) + sha256Hex(machineId)）、x-cursor-config-version、x-session-id、x-amzn-trace-id: Root=<request-id>。已收录值的说明：x-cursor-client-os/arch/os-version 与 x-cursor-timezone 随运行环境变化（上面是第三方实现里的取值）；x-cursor-client-version 的真实当前取值未证实（2.6.22 取自第三方默认值，CLI 形态为 cli-2026.01.09-231024f 且必须与真实版本一致否则 permission_denied）；Cursor 的真实 User-Agent 无抓包证据（推测即 Connect 客户端库的 connect-es/1.6.1）。",
 	},
 	{
 		ID: "deepseek-harness", Name: "DeepSeek Harness", Confidence: ConfidenceVerified,
@@ -410,7 +410,7 @@ var profiles = []Profile{
 			"D:\\Program Files\\DSH\\resources\\app.asar → /dsh/node_modules/@deepseek-ai/dsh-llm-deepseek/lib/index.js（Messages 请求头拼装）",
 			"D:\\Program Files\\DSH\\resources\\app.asar → /dsh/node_modules/@deepseek-ai/dsh-anonymous-user-id/lib/index.js（.anonymous-user-id）",
 		},
-		Note: "本机 DSH 安装包（asar）内取证：user-agent 是 DSH 所有 provider 请求强制携带的自有指纹，模板 deepseek-harness/<dsh-llm 包版本> (+https://github.com/deepseek-ai/deepseek-harness)，本机 dsh-llm 版本 0.2.0-rc.2，升级 DSH 后版本号随包变化。x-deepseek-harness-user-id 在真实客户端是每台机器随机生成一次并持久化在 $DSH_HOME/.anonymous-user-id 的 UUID v4（上面是示例形态，建议每个网关实例固定一个）。x-deepseek-harness-session-id 是会话 id 的十进制字符串（这里按毫秒时间戳生成，真实客户端无会话时不发该头）；x-deepseek-harness-compact: 1 只在上下文压缩请求时发送，故不进预设。anthropic-beta 为条件头：含 Files API file id 时为 files-api-2025-04-14，含 tool_addition/tool_removal 块时为 mid-conversation-tool-changes-2026-07-01（都没有则不发送）。DSH 不发 originator / x-app / HTTP-Referer / X-Title；鉴权（x-api-key 或 x-dsh-auth-token）由网关注入。",
+		Note: "在线版本指 DSH 发布包，内置 dsh-llm 组件的版本可能不同。本机 DSH 安装包（asar）内取证：user-agent 是 DSH 所有 provider 请求强制携带的自有指纹，模板 deepseek-harness/<dsh-llm 包版本> (+https://github.com/deepseek-ai/deepseek-harness)，本机 dsh-llm 版本 0.2.0-rc.2，升级 DSH 后版本号随包变化。x-deepseek-harness-user-id 在真实客户端是每台机器随机生成一次并持久化在 $DSH_HOME/.anonymous-user-id 的 UUID v4（上面是示例形态，建议每个网关实例固定一个）。x-deepseek-harness-session-id 是会话 id 的十进制字符串（这里按毫秒时间戳生成，真实客户端无会话时不发该头）；x-deepseek-harness-compact: 1 只在上下文压缩请求时发送，故不进预设。anthropic-beta 为条件头：含 Files API file id 时为 files-api-2025-04-14，含 tool_addition/tool_removal 块时为 mid-conversation-tool-changes-2026-07-01（都没有则不发送）。DSH 不发 originator / x-app / HTTP-Referer / X-Title；鉴权（x-api-key 或 x-dsh-auth-token）由网关注入。",
 	},
 	{
 		ID: "mimo-code", Name: "MiMo Code", Confidence: ConfidenceVerified,
@@ -427,5 +427,25 @@ var profiles = []Profile{
 			"https://github.com/XiaomiMiMo/MiMo-Code/blob/main/packages/cli/src/installation/version.ts",
 		},
 		Note: "小米 MiMo Code（XiaomiMiMo/MiMo-Code，opencode 系衍生），官方源码确认模型请求最后硬覆盖 User-Agent: mimocode/<InstallationVersion>（构建期注入，未注入时为 mimocode/local；上面取 0.1.15），anthropic 提供商默认带 anthropic-beta: interleaved-thinking-2025-05-14,fine-grained-tool-streaming-2025-05-14，非临时请求带 x-session-affinity（会话 id，这里按每请求 UUID 生成）。条件头未写进预设：HTTP-Referer: https://mimo.xiaomi.com/coder/ 与 X-Title: mimocode / X-Source: mimocode / X-OpenRouter-Categories 只在 llmgateway、openrouter、nvidia、vercel 这类第三方网关提供商分支出现，自建小米 API 分支不带；x-parent-session-id 只在子代理请求带；另有按提供商特化的 UA（cloudflare-workers-ai / cloudflare-ai-gateway / gitlab-ai-provider 后缀）。",
+	},
+	{
+		ID: "codex-desktop", Name: "Codex Desktop", Confidence: ConfidencePassthrough,
+		Note: "保留桌面客户端实际发送的版本和会话信息。在线版本来自 macOS 桌面版更新源，其他平台可能不同。",
+	},
+	{
+		ID: "codex-tui", Name: "Codex TUI", Confidence: ConfidencePassthrough,
+		Note: "保留交互式终端的请求头。TUI 随 Codex CLI 一起发布，两者共用版本源。",
+	},
+	{
+		ID: "codex-vscode", Name: "Codex VS Code", Confidence: ConfidencePassthrough,
+		Note: "保留编辑器扩展的请求头。在线版本来自 VS Code Marketplace，可能包含预发布版。",
+	},
+	{
+		ID: "omp", Name: "Oh My Pi (omp)", Confidence: ConfidencePassthrough,
+		Note: "保留 omp 的请求头。Oh My Pi 与 pi 分别发布，版本号独立。",
+	},
+	{
+		ID: "grok-cli", Name: "Grok CLI", Confidence: ConfidencePassthrough,
+		Note: "保留 Grok CLI 的请求头。在线版本来自 xAI 稳定发布通道。",
 	},
 }

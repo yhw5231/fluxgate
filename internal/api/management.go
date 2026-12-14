@@ -430,7 +430,31 @@ func (s *Server) configurationInventory(ctx context.Context) (map[string]any, er
 		// upstream selects one by id: the console needs the labels, and an operator
 		// deciding which client to present needs the evidence each preset records.
 		"client_profiles": clientprofile.Catalog(),
+		"client_versions": s.ClientReleases.Snapshot(),
 	}, nil
+}
+
+// handleClientVersions only reads public release metadata. There is no
+// destination or configuration to supply, and no change to routing on success.
+func (s *Server) handleClientVersions(w http.ResponseWriter, r *http.Request) {
+	if !s.authenticateConsole(w, r) {
+		return
+	}
+	if !sameOriginRequest(r) {
+		writeError(w, http.StatusForbidden, "cross_origin_rejected",
+			"a version check must come from the console's own origin")
+		return
+	}
+	body, ok := decodeConfigurationBody(w, r)
+	if !ok {
+		return
+	}
+	if len(body) > 0 {
+		writeError(w, http.StatusBadRequest, "invalid_configuration", "a version check takes no parameters")
+		return
+	}
+	s.ClientReleases.Refresh(r.Context())
+	writeJSON(w, http.StatusOK, map[string]any{"client_versions": s.ClientReleases.Snapshot()})
 }
 
 // describeFields renders the writable fields of a resource for the console, so

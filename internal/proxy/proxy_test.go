@@ -829,3 +829,42 @@ func TestEnginePinsAPreferredOrder(t *testing.T) {
 		t.Fatalf("provider.sort = %v, want latency", provider["sort"])
 	}
 }
+
+func TestEnginePreservesNativeClientVersionsAndSession(t *testing.T) {
+	seen := make(chan http.Header, 2)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen <- r.Header.Clone()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer server.Close()
+	for _, test := range []struct{ profile, ua string }{
+		{"opencode", "OpenCode/2.4.0"}, {"codex", "codex-tui/0.170.0"},
+	} {
+		engine := Engine{
+			Selector: router.NewMemorySelector(routeFor(nil, domain.Channel{
+				ID: "native", BaseURL: server.URL, APIKey: "upstream-key", Enabled: true,
+				SiteID: 1, Weight: 1, ClientProfile: test.profile,
+				Transform: domain.TransformRules{SetHeaders: http.Header{"X-Custom": {"configured"}}},
+			})),
+			Client: server.Client(), Policy: domain.RetryPolicy{MaxAttempts: 1, MaxAttemptsPerChannel: 1},
+		}
+		headers := http.Header{"User-Agent": {test.ua}, "X-Session-Affinity": {"existing-session"}, "X-Opencode-Session-Id": {"existing-session"}, "Originator": {"original"}}
+		_, err := engine.Forward(context.Background(), domain.Request{
+			Method: http.MethodPost, Path: "/v1/chat/completions", Headers: headers,
+			Body: []byte(`{"model":"m","messages":[]}`), Model: "m", ContentType: "application/json",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := <-seen
+		for key := range headers {
+			if got.Get(key) != headers.Get(key) {
+				t.Errorf("%s changed %s to %q", test.profile, key, got.Get(key))
+			}
+		}
+		if got.Get("X-Session-Id") != "" || got.Get("X-Custom") != "configured" || got.Get("Authorization") != "Bearer upstream-key" {
+			t.Fatalf("%s: unrequested session header or missing upstream settings", test.profile)
+		}
+	}
+}

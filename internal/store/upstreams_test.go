@@ -1048,6 +1048,23 @@ func TestUpstreamStoresTheClientFingerprintPreset(t *testing.T) {
 		}
 	}
 
+	for _, pair := range []struct{ input, want string }{
+		{"oh-my-pi", "omp"}, {"Codex VS Code", "codex-vscode"}, {"grok", "grok-cli"}, {"", ""},
+	} {
+		if _, err := store.UpdateResource(ctx, "upstreams", siteID, map[string]any{"client_profile": pair.input}); err != nil {
+			t.Fatalf("UpdateResource(%q) error = %v", pair.input, err)
+		}
+		updated, err := store.LoadConfiguration(ctx)
+		if err != nil || len(updated.Channels) != 2 {
+			t.Fatalf("reload after %q: %d channels, err = %v", pair.input, len(updated.Channels), err)
+		}
+		for _, channel := range updated.Channels {
+			if channel.ClientProfile != pair.want {
+				t.Fatalf("%q stored as %q, want %q", pair.input, channel.ClientProfile, pair.want)
+			}
+		}
+	}
+
 	// A preset the gateway does not carry is refused rather than stored and
 	// silently ignored at dispatch time.
 	if _, err := store.UpdateResource(ctx, "upstreams", siteID, map[string]any{"client_profile": "no-such-client"}); err == nil {

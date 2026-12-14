@@ -1292,6 +1292,8 @@ input[type="password"].field-input { font-family: var(--font-mono); }
 .data-table tbody tr.detail-row:hover > td { background: var(--bg-sunken); }
 .detail-body { padding: 12px 16px 14px; }
 .detail-note { margin: 0 0 8px; font-size: 11.5px; line-height: 1.6; color: var(--text-faint); }
+[data-profiles-table] .detail-note { overflow-wrap: anywhere; white-space: normal; }
+.profile-version { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
 .detail-table { width: 100%; border-collapse: collapse; }
 .detail-table thead th {
   padding: 6px 12px;

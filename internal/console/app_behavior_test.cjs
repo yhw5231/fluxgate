@@ -32,6 +32,7 @@ function loadConsole() {
       this.disabled = false;
       this.hidden = false;
       this.className = '';
+      this.classList = { add: name => { this.className += ' ' + name; } };
       this.value = '';
       this.ownText = '';
     }
@@ -76,7 +77,7 @@ function loadConsole() {
   const marker = /  if \(document\.readyState === 'loading'\)/;
   assert.match(original, marker, 'bootstrap marker must be unique and present');
   const instrumented = original.replace(marker, `globalThis.consoleUnderTest={state,els,FIELDS,CHOICE_LABELS,RESOURCES,breakerLineCell,breakerResetTarget,
-    runProbeSweep,probeUpstreamNow,probeChannelNow,probeScheduleText,probeBadge,resetLines,lineDetailRow,LINE_LEADING_MODEL,actionCell,buildField,createKeysField,createModelPicker,upstreamAPILabel,
+    checkClientVersions,renderProfiles,attemptResponseCell,runProbeSweep,probeUpstreamNow,probeChannelNow,probeScheduleText,probeBadge,resetLines,lineDetailRow,LINE_LEADING_MODEL,actionCell,buildField,createKeysField,createModelPicker,upstreamAPILabel,
     openUpstreamHelp,closeUpstreamHelp,upstreamHelpKeydown,renderUpstreamHelp,renderBreakers,
     duplicateUpstream,copyUpstream,nextCopyName,openConfirm,closeConfirm,runConfirm,
     bindRequestPager,renderRequestPager,requestPages,requestsQuery,goToRequestPage,applyRequestLog,requestStatusBadge,
@@ -131,6 +132,63 @@ function loadConsole() {
 function plain(value) { return JSON.parse(JSON.stringify(value)); }
 function event(key, shiftKey = false) {
   return { key, shiftKey, prevented: false, preventDefault() { this.prevented = true; } };
+}
+
+async function testClientVersions() {
+  const { ui, effects, requests, button, Node } = loadConsole();
+  const profiles = [
+    { id: 'codex', name: 'Codex CLI', confidence: 'verified', headers: { 'User-Agent': 'sample' } },
+    { id: 'omp', name: 'Oh My Pi', confidence: 'passthrough' }
+  ];
+  ui.els.profilesCheck = button('检查最新版本');
+  ui.els.profilesBody = new Node('tbody');
+  ui.els.profilesMeta = new Node('span');
+  ui.els.profilesEmpty = new Node('div');
+  ui.state.configuration = { client_profiles: profiles };
+  ui.renderProfiles();
+  assert.match(ui.els.profilesBody.textContent, /未检查/);
+  assert.equal(requests.length, 0);
+  const field = ui.buildField('upstreams', { name: 'client_profile', kind: 'text' }, { client_profile: 'codex' });
+  assert.match(field.input.textContent, /Oh My Pi（原样透传）/);
+  assert.equal(field.read(), 'codex');
+  field.input.value = '';
+  assert.equal(field.read(), '', 'selecting no preset must clear the saved value');
+
+  const check = ui.checkClientVersions();
+  assert.equal(ui.els.profilesCheck.disabled, true);
+  ui.checkClientVersions();
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].url, '/gateway/management/client-profiles/versions');
+  assert.equal(requests[0].options.method, 'POST');
+  assert.deepEqual(JSON.parse(requests[0].options.body), {});
+  ui.state.configuration = { client_profiles: profiles, resources: { upstreams: ['refreshed'] } };
+  ui.state.expanded.profiles = { omp: true };
+  const versions = { codex: { version: '0.170.1' }, omp: { version: '2.3.4', error: 'unreachable',
+    source: 'https://registry.example/omp', checked_at: '2026-01-01T02:00:00Z', fetched_at: '2026-01-01T01:00:00Z' } };
+  requests[0].respond(200, { client_versions: versions });
+  await check;
+  assert.equal(ui.els.profilesCheck.disabled, false);
+  assert.equal(ui.state.configuration.resources.upstreams[0], 'refreshed');
+  assert.equal(ui.els.profilesBody.children[0].children.length, 6);
+  assert.equal(ui.els.profilesBody.children[2].children[0].colSpan, 6);
+  assert.match(ui.els.profilesBody.textContent, /0\.170\.1/);
+  assert.match(ui.els.profilesBody.textContent, /2\.3\.4上次结果/);
+  assert.match(ui.els.profilesBody.textContent, /上次成功/);
+  assert.match(ui.els.profilesBody.textContent, /registry.example/);
+  assert.match(ui.els.profilesBody.textContent, /无法连接发布源/);
+  assert.match(effects.banners.at(-1).detail, /1 \/ 2/);
+  assert.match(ui.attemptResponseCell({response: '{"code":"client_not_allowed"}'}).textContent, /升级实际客户端/);
+
+  const retry = ui.checkClientVersions();
+  requests.at(-1).respond(200, { client_versions: { codex: { version: '0.170.1' }, omp: { version: '2.3.5' } } });
+  await retry;
+  assert.match(effects.notices.at(-1), /2 \/ 2/);
+  assert.doesNotMatch(ui.els.profilesBody.textContent, /上次结果/);
+  const denied = ui.checkClientVersions();
+  requests.at(-1).respond(401, {});
+  await denied;
+  assert.equal(ui.els.profilesCheck.disabled, false);
+  assert.equal(effects.auth.length, 1);
 }
 
 async function testUpstreamProbe() {
@@ -660,6 +718,7 @@ async function testUpstreamDuplicate() {
     assert.equal(ui.upstreamAPILabel(api), endpoint);
     assert.equal(ui.CHOICE_LABELS.upstream_api[api], endpoint);
   }
+  await testClientVersions();
   await testUpstreamProbe();
   await testUpstreamDuplicate();
   await testSweep();
@@ -674,5 +733,5 @@ async function testUpstreamDuplicate() {
   testBreakerHistory();
   await testModelCooldownReset();
   testBreakerTable();
-  console.log('console behavior tests passed (probes, upstream copy, help/editor, model picker, request pager/status, breaker table, breaker history)');
+  console.log('console behavior tests passed (client versions, probes, upstream copy, help/editor, model picker, request pager/status, breaker table, breaker history)');
 })().catch(error => { console.error(error); process.exitCode = 1; });

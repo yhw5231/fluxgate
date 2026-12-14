@@ -4,14 +4,17 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/yhw5231/fluxgate/internal/clientprofile"
 	"github.com/yhw5231/fluxgate/internal/store"
 )
 
@@ -575,3 +578,59 @@ func TestUpstreamFormLeadsWithPriority(t *testing.T) {
 	}
 }
 
+type versionCheckTransport struct {
+	calls atomic.Int32
+	t     *testing.T
+}
+
+func (v *versionCheckTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	v.calls.Add(1)
+	if req.Header.Get("Authorization") != "" || req.Header.Get("Cookie") != "" || req.URL.Scheme != "https" {
+		v.t.Errorf("unexpected public metadata request to %s", req.URL)
+	}
+	return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"version":"1.2.3"}`))}, nil
+}
+
+func TestManagementClientVersions(t *testing.T) {
+	server, _ := managementServer(t)
+	transport := &versionCheckTransport{t: t}
+	server.ClientReleases.Transport = transport
+	const path = "/management/client-profiles/versions"
+	const token = "management-secret"
+	if resp := callManagement(server, http.MethodPost, path, "", nil); resp.status != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated check: %d", resp.status)
+	}
+	req := httptest.NewRequest(http.MethodPost, path, nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Origin", "https://unrelated.example")
+	w := httptest.NewRecorder()
+	server.Handler().ServeHTTP(w, req)
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("cross-origin check: %d", w.Code)
+	}
+	if resp := callManagement(server, http.MethodPost, path, token, map[string]any{"url": "https://example.invalid"}); resp.status != http.StatusBadRequest {
+		t.Fatalf("unexpected arguments accepted: %d", resp.status)
+	}
+	before := callManagement(server, http.MethodGet, "/management/configuration", token, nil)
+	if before.status != http.StatusOK || transport.calls.Load() != 0 {
+		t.Fatalf("passive read: status %d, %d calls", before.status, transport.calls.Load())
+	}
+	if len(before.body["client_versions"].(map[string]any)) != len(clientprofile.IDs()) {
+		t.Fatal("incomplete release catalog")
+	}
+	resp := callManagement(server, http.MethodPost, path, token, map[string]any{})
+	if resp.status != http.StatusOK || transport.calls.Load() == 0 {
+		t.Fatalf("manual check: status %d, %d calls", resp.status, transport.calls.Load())
+	}
+	calls := transport.calls.Load()
+	after := callManagement(server, http.MethodGet, "/management/configuration", token, nil)
+	for _, result := range []managementResponse{resp, after} {
+		versions := result.body["client_versions"].(map[string]any)
+		if versions["opencode"].(map[string]any)["version"] != "1.2.3" || versions["trae"].(map[string]any)["error"] != "invalid_version" {
+			t.Fatal("missing partial release results")
+		}
+	}
+	if transport.calls.Load() != calls {
+		t.Fatal("configuration read triggered additional network calls")
+	}
+}

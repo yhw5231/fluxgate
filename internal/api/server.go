@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/yhw5231/fluxgate/internal/breaker"
+	"github.com/yhw5231/fluxgate/internal/clientprofile"
 	"github.com/yhw5231/fluxgate/internal/console"
 	"github.com/yhw5231/fluxgate/internal/domain"
 	"github.com/yhw5231/fluxgate/internal/policy"
@@ -89,6 +90,8 @@ type Server struct {
 	TrafficLocation *time.Location
 	// PoolHTTP is shared by proxy-pool management calls, including their traffic.
 	PoolHTTP *http.Client
+	// ClientReleases caches on-demand release checks across console sessions.
+	ClientReleases clientprofile.Releases
 	// Probes runs the account health schedule and keeps its record. When nil, no
 	// probe runs and the probe endpoints answer 503.
 	Probes ProbeService
@@ -225,6 +228,7 @@ func (s *Server) Handler() http.Handler {
 	// bounded, validated against the tables it touches, and followed by a reload
 	// so the gateway routes with what the console just saved.
 	mux.HandleFunc("GET /management/configuration", s.handleConfiguration)
+	mux.HandleFunc("POST /management/client-profiles/versions", s.handleClientVersions)
 	mux.HandleFunc("POST /management/configuration/{resource}", s.handleConfigurationCreate)
 	mux.HandleFunc("PUT /management/configuration/{resource}/{id}", s.handleConfigurationUpdate)
 	mux.HandleFunc("DELETE /management/configuration/{resource}/{id}", s.handleConfigurationDelete)

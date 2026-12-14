@@ -6,8 +6,8 @@ This repository is where the standalone **UniGate** gateway (formerly `cline2api
 was merged into Fluxgate. UniGate's account-facing capabilities now live in this
 gateway's own architecture and console rather than beside it:
 
-- **Client fingerprint presets** — 23 built-in sets of real AI-coding-client
-  request headers, selected per upstream.
+- **Client profiles** — 23 header presets and five pass-through profiles, with
+  on-demand checks for the latest release of each client.
 - **Usage accounting** — what each served request cost in prompt and completion
   tokens, summed by model, upstream, and client key.
 - **Account health probes** — a small arithmetic question sent through a line's own
@@ -435,18 +435,26 @@ upstreams:
   the model listing, and the provider discovery — are not counted: they are checks
   rather than traffic, and a key that is merely full must not be reported as a broken
   one.
-- **The client is presented as itself.** An upstream routinely serves a coding client
-  differently from a bare HTTP caller — a different model list, a different error, a
-  different rate limit. 客户端指纹 selects one of 23 built-in presets of the request
-  headers a real AI coding client sends, so every line of that upstream reaches it as
-  that client. Each preset records its evidence and is labelled 已核实 (verified),
-  部分核实 (partial), or 未核实 (unverified), so an operator can see which values
-  were observed and which were filled in from a client family's conventions. A preset
-  never carries a credential: the gateway injects the upstream key, and an
-  Authorization header in a preset would replace it. The upstream's own 请求头 still
-  wins over the preset, and configuring one with an empty value removes that preset
-  header instead of sending an empty one. With no preset the caller's own headers are
-  forwarded unchanged.
+- **Client profiles.** In 上游, clear 客户端指纹 to keep the caller's own client
+  headers. The five pass-through entries (`codex-desktop`, `codex-tui`,
+  `codex-vscode`, `omp`, `grok-cli`) also preserve these headers and identify a
+  release channel. The other 23 presets record a snapshot of header values and
+  label their evidence 已核实 (verified), 部分核实 (partial), or 未核实 (unverified).
+  When the selected profile matches a recognized native client such as Codex or
+  OpenCode, forwarding preserves the client's version and session metadata. In
+  particular, the legacy OpenCode 1.x snapshot does not replace native OpenCode
+  2.x metadata. Explicit upstream header rules still take precedence, and the
+  gateway applies the upstream credential separately. Client recognition does
+  not authenticate a caller or change upstream access restrictions.
+- **Check client releases.** In 设置 → 客户端指纹 choose 检查最新版本. Each row
+  expands to show the source, last check, last success and any failure. Public
+  metadata comes from fixed HTTPS sources, including npm, GitHub, extension
+  manifests and vendor feeds. Versions vary by channel. Codex CLI and TUI share
+  a release, Desktop tracks macOS, and the VS Code extension may include preview
+  builds. Cursor tracks Windows stable, Trae tracks Windows x64 in China, and
+  WorkBuddy tracks WinGet. A check never changes preset values, installs software
+  or runs on the request path. If an upstream returns `client_not_allowed`, verify
+  the actual client's version and interaction mode, and check for header overrides.
 - **Models are picked, not typed.** 获取模型 asks the upstream itself for its model
   list, so the operator selects from what it really serves; a model can also be
   typed in by hand. A listing entry names one model: the name is read from the
@@ -737,6 +745,7 @@ Management endpoints:
 - `GET /management/status`
 - `GET /management/snapshot`
 - `GET /management/configuration`
+- `POST /management/client-profiles/versions`
 - `POST /management/configuration/{resource}`
 - `PUT /management/configuration/{resource}/{id}`
 - `DELETE /management/configuration/{resource}/{id}`
@@ -770,8 +779,17 @@ Management endpoints:
 each resource with secrets masked, the writable field list of each resource, the models
 the gateway currently routes, the runtime policy with its field list, and the built-in
 client fingerprint presets (`client_profiles`, each with its name, confidence, headers,
-and evidence), so the console
-builds its tables and forms from one payload. A successful write answers with the stored
+and evidence) and cached releases (`client_versions`, keyed by profile ID).
+
+`POST /management/client-profiles/versions` accepts `{}` with management credentials
+and returns `client_versions`. Each entry has `source` and, when available, `version`,
+`checked_at`, `fetched_at` and `error`. A failed check retains the last known version
+and its `fetched_at` time. Results are held in process memory for 15 minutes before
+another check can update them, or one minute after an error. Concurrent checks share
+the same work. Configuration reads never contact public registries. Release requests
+use the gateway process's `HTTPS_PROXY` and `NO_PROXY` settings where applicable.
+
+A successful configuration write answers with the stored
 row and the reloaded payload, so the console repaints from a single round trip; when a
 key value was minted it is returned once as `generated.key`. A create needs the fields
 the resource marks as required and takes the schema default for the rest; an update

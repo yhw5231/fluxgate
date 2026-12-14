@@ -787,13 +787,16 @@
               <h2>客户端指纹预设</h2>
               <span class="panel-meta" data-profiles-meta></span>
             </div>
+            <button class="btn btn-ghost btn-small" type="button" id="profiles-check-versions"><span class="btn-label">检查最新版本</span></button>
           </header>
-          <p class="panel-help">网关内置的客户端请求头预设：每个预设是一组真实 AI 编码客户端会发出的 UA 与协议头。在「上游」的编辑框里选一个，这个上游的所有线路就以那个客户端的身份访问它；预设里没有鉴权头，密钥仍由网关按线路注入。可信度说明这些头的来历：<strong>已核实</strong>有公开源码/文档证据，<strong>部分核实</strong>是部分头有证据、其余按同族客户端补齐，<strong>未核实</strong>只能当作猜测。</p>
+          <p class="panel-help">在「上游」里选择预设。原样透传会保留客户端的版本与会话信息。其他预设的可信度表示请求头的核实程度，展开可查看具体值和依据。上游仍按实际客户端、版本和调用方式决定是否允许访问。</p>
+          <p class="panel-help">手动查询各发布渠道的最新版本，成功结果缓存 15 分钟，失败后保留上次结果，1 分钟后可重试。平台和发布渠道可能不同，查询不会修改预设或安装更新。</p>
           <div class="table-wrap">
             <table class="data-table" data-profiles-table>
               <thead>
                 <tr>
                   <th>客户端</th>
+                  <th>最新发布版本</th>
                   <th>可信度</th>
                   <th class="num">请求头</th>
                   <th>说明</th>

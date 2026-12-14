@@ -1,5 +1,5 @@
-// Package clientprofile carries the built-in client fingerprint presets: the
-// request headers a real AI coding client sends when it talks to a model API.
+// Package clientprofile carries built-in client profiles. Pass-through entries
+// keep the caller's own metadata and track a release channel without adding headers.
 //
 // An upstream frequently treats one client family differently from another — a
 // coding agent gets a different error, a different rate limit, and a different
@@ -19,6 +19,7 @@ package clientprofile
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"net/http"
 	"net/textproto"
 	"strconv"
 	"strings"
@@ -34,8 +35,8 @@ type Profile struct {
 	// Starred marks the clients an operator reaches for most often, which the
 	// console lists first.
 	Starred bool `json:"starred,omitempty"`
-	// Confidence says how well the header values are evidenced: verified,
-	// partial, or unverified.
+	// Confidence describes the evidence for a preset, or pass-through when
+	// the profile has no headers of its own.
 	Confidence string `json:"confidence"`
 	// Headers are sent as written on every request.
 	Headers map[string]string `json:"headers"`
@@ -51,9 +52,10 @@ type Profile struct {
 
 // How well a preset's header values are evidenced.
 const (
-	ConfidenceVerified   = "verified"
-	ConfidencePartial    = "partial"
-	ConfidenceUnverified = "unverified"
+	ConfidenceVerified    = "verified"
+	ConfidencePartial     = "partial"
+	ConfidenceUnverified  = "unverified"
+	ConfidencePassthrough = "passthrough"
 )
 
 // aliases maps the spellings an operator is likely to type onto the preset id
@@ -64,6 +66,11 @@ var aliases = map[string]string{
 	"claudecli":       "claude-code",
 	"anthropic-cli":   "claude-code",
 	"openai-codex":    "codex",
+	"codex-cli":       "codex",
+	"codex-app":       "codex-desktop",
+	"codex-vs-code":   "codex-vscode",
+	"oh-my-pi":        "omp",
+	"grok":            "grok-cli",
 	"roo":             "roocode",
 	"roo-code":        "roocode",
 	"roocline":        "roocode",
@@ -166,6 +173,42 @@ func Catalog() []Profile {
 		out = append(out, clone(profiles[index]))
 	}
 	return out
+}
+
+// ForwardHeaders keeps a matching client's own versions and session metadata
+// together. This is a compatibility choice, never an authorization check.
+// In particular an OpenCode 1.x snapshot must not replace a 2.x request or
+// generate new affinity IDs on every turn. Explicit rules apply separately.
+func ForwardHeaders(id string, incoming http.Header) map[string]string {
+	id = Normalize(id)
+	if id == "" {
+		return nil
+	}
+	product, _, _ := strings.Cut(strings.ToLower(strings.TrimSpace(incoming.Get("User-Agent"))), "/")
+	product, _, _ = strings.Cut(product, " ")
+	switch id {
+	case "codex":
+		if product == "codex" || strings.HasPrefix(product, "codex_") || strings.HasPrefix(product, "codex-") {
+			return nil
+		}
+	case "ohmyopencode":
+		if product == "opencode" {
+			return nil
+		}
+	case "cursor":
+		if incoming.Get("X-Cursor-Client-Version") != "" || product == "cursor" {
+			return nil
+		}
+	case "github-copilot":
+		if product == "githubcopilotchat" || product == "github-copilot" {
+			return nil
+		}
+	case "opencode", "pi", "deepseek-harness", "zcode", "kilo-code", "cline", "roocode", "trae":
+		if product == id {
+			return nil
+		}
+	}
+	return Headers(id)
 }
 
 // Headers expands one preset into the headers a single outbound request carries:
