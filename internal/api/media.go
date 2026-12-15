@@ -379,9 +379,13 @@ func (s *Server) serveMediaJob(w http.ResponseWriter, r *http.Request, request m
 	}
 	copyResponseHeaders(w.Header(), result.Response.Header)
 	w.Header().Set("X-Fluxgate-Upstream-Channel", result.Attempt.ChannelID)
+	events := strings.Contains(strings.ToLower(result.Response.Header.Get("Content-Type")), "text/event-stream")
+	if events && s.StreamKeepAlive > 0 {
+		setStreamHeaders(w.Header())
+	}
 	w.WriteHeader(result.Response.StatusCode)
-	if strings.Contains(strings.ToLower(result.Response.Header.Get("Content-Type")), "text/event-stream") {
-		if streamErr := streamResponse(w, result.Response.Body, s.streamKeepAliveInterval()); streamErr != nil {
+	if events {
+		if streamErr := relayResponse(w, result.Response.Body, s.StreamKeepAlive, nil); streamErr != nil {
 			recordInterruptedStream(r, &record, streamErr)
 		}
 		return result.Response.StatusCode

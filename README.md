@@ -1281,11 +1281,19 @@ inject a response header.
 
 Streaming responses (server-sent events) require proxy buffering to be off. Add
 `proxy_buffering off;` to the locations serving `/v1/chat/completions`,
-`/v1/responses`, or `/v1/messages` when clients send `stream: true`. The gateway
-writes an SSE comment line (`: keep-alive`) into a stream that goes quiet for
-`FLUXGATE_STREAM_KEEPALIVE` (default `15s`), which is inside nginx's default
-`proxy_read_timeout` of `60s`; raise that timeout as well if you set the heartbeat
-above it.
+`/v1/responses`, or `/v1/messages` when clients send `stream: true`. Keep
+`proxy_read_timeout` longer than `FLUXGATE_STREAM_KEEPALIVE` (default `15s`).
+The gateway flushes an SSE comment (`: keep-alive`) while waiting for upstream
+headers, including during retries, and between complete events. Heartbeats
+keep idle connections open. They cannot extend an absolute client deadline or
+any upstream timeout.
+
+If the final upstream headers arrive before the first heartbeat, the client
+receives the original HTTP status, including for JSON errors. A heartbeat sent
+first opens an HTTP 200 event stream. A later dispatch failure or rejection
+then arrives as an SSE error with a status and request ID. The request log
+records the actual failure. A successful non-SSE answer at this point produces
+`502 upstream_invalid_stream` to keep the stream well formed.
 
 ### How a slow answer is bounded
 
@@ -1842,11 +1850,10 @@ removes its entry rather than storing one.
   bounded by silence, not by duration: it is not held to the request timeout above,
   because a long answer would be cut off as if it had failed, while an upstream that
   has stopped sending is never going to resume. Must be positive.
-- `FLUXGATE_STREAM_KEEPALIVE`: How often a silent event stream is reminded that it is
-  alive, as an SSE comment line (`: keep-alive`). Default: `15s`; `0` switches it
-  off. It has to be shorter than the idle timeout. This is what keeps the caller —
-  or a proxy in front of the gateway, whose own read timeout is commonly `60s` —
-  from deciding a thinking model has stalled and hanging up.
+- `FLUXGATE_STREAM_KEEPALIVE` sets the downstream SSE heartbeat interval while
+  waiting for a conversational stream to start and between events. The default
+  is `15s`. Use `0s` to disable heartbeats. Choose an interval shorter than both
+  `FLUXGATE_STREAM_IDLE_TIMEOUT` and the downstream idle read timeout.
 - `FLUXGATE_MEDIA_REQUEST_TIMEOUT`: Request timeout for a generation endpoint — an
   image or a video — which takes the place of the per-channel timeout above,
   because an upstream that produces an artifact answers far later than one that

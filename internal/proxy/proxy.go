@@ -211,6 +211,9 @@ func (e *Engine) Forward(ctx context.Context, input domain.Request) (Result, err
 	pinned := domain.Selection{}
 
 	for attemptNumber := 1; attemptNumber <= retry.MaxAttempts; attemptNumber++ {
+		if err := ctx.Err(); err != nil {
+			return Result{Trace: trace}, err
+		}
 		// The line and its key's concurrency slot are taken together, because a
 		// request placed on a key that is already full would have to be moved
 		// anyway. A request whose every line is at its limit waits here for a slot
@@ -419,7 +422,26 @@ func (e *Engine) Forward(ctx context.Context, input domain.Request) (Result, err
 			response.Body = &keySlotBody{ReadCloser: response.Body, release: release}
 		}
 		traced.DurationMS = now().Sub(attempt.StartedAt).Milliseconds()
-		if dispatchErr == nil && response.StatusCode >= http.StatusOK && response.StatusCode < http.StatusMultipleChoices {
+		// The caller has gone away. Keep this attempt in the trace without
+		// retrying it or counting it against the upstream's circuit breaker.
+		if dispatchErr != nil && ctx.Err() != nil {
+			if response != nil {
+				_ = response.Body.Close()
+			}
+			traced.Error = dispatchErr.Error()
+			trace.Attempts = append(trace.Attempts, traced)
+			return Result{Trace: trace}, ctx.Err()
+		}
+		statusCode := 0
+		if response != nil {
+			statusCode = response.StatusCode
+		}
+		success := dispatchErr == nil && statusCode >= http.StatusOK && statusCode < http.StatusMultipleChoices
+		retryable := dispatchErr != nil || (!success && isRetryableStatus(retry, statusCode))
+		if !retryable && input.OnFinalHeaders != nil {
+			input.OnFinalHeaders()
+		}
+		if success {
 			// The caller asked in its own protocol, so a line that speaks the
 			// other one has its answer translated before the caller sees it.
 			response = protocol.ConvertResponse(conversion, response)
@@ -434,11 +456,6 @@ func (e *Engine) Forward(ctx context.Context, input domain.Request) (Result, err
 			return Result{Response: response, Attempt: attempt, Trace: trace}, nil
 		}
 
-		statusCode := 0
-		if response != nil {
-			statusCode = response.StatusCode
-		}
-		retryable := dispatchErr != nil || isRetryableStatus(retry, statusCode)
 		lastFailure = domain.Failure{
 			Attempt:    attempt,
 			StatusCode: statusCode,

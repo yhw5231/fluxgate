@@ -2,11 +2,14 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -71,14 +74,18 @@ func streamServer(t *testing.T, upstream *httptest.Server, keepAlive time.Durati
 
 func streamRequestTo(t *testing.T, url string) *http.Response {
 	t.Helper()
-	var requestBody io.Reader = strings.NewReader(`{"model":"gpt-4.1","stream":true}`)
-	request, err := http.NewRequest(http.MethodPost, url+"/v1/chat/completions", requestBody)
+	return streamPost(t, url+"/v1/chat/completions")
+}
+
+func streamPost(t *testing.T, url string) *http.Response {
+	t.Helper()
+	request, err := http.NewRequest(http.MethodPost, url, strings.NewReader(`{"model":"gpt-4.1","stream":true}`))
 	if err != nil {
 		t.Fatalf("create POST request: %v", err)
 	}
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("Authorization", "Bearer test-key")
-	response, err := http.DefaultClient.Do(request)
+	response, err := (&http.Client{Timeout: 4 * time.Second}).Do(request)
 	if err != nil {
 		t.Fatalf("POST error = %v", err)
 	}
@@ -91,13 +98,19 @@ func streamRequestTo(t *testing.T, url string) *http.Response {
 // up, which cancels the upstream's work and leaves it recording a canceled request
 // it did nothing to cause.
 func TestSilentEventStreamIsKeptAlive(t *testing.T) {
+	const prefix, suffix = "event: result\r\ndata: d", "one\r\n\r\n"
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
+		w.Header().Set("Content-Length", strconv.Itoa(len(prefix+suffix)))
 		w.WriteHeader(http.StatusOK)
 		w.(http.Flusher).Flush()
 		// The pause a reasoning model takes before its first token.
-		time.Sleep(200 * time.Millisecond)
-		_, _ = w.Write([]byte("data: done\n\n"))
+		time.Sleep(150 * time.Millisecond)
+		_, _ = io.WriteString(w, prefix)
+		w.(http.Flusher).Flush()
+		// Even a pause longer than an interval must not split an event.
+		time.Sleep(80 * time.Millisecond)
+		_, _ = io.WriteString(w, suffix)
 		w.(http.Flusher).Flush()
 	}))
 	defer upstream.Close()
@@ -116,7 +129,7 @@ func TestSilentEventStreamIsKeptAlive(t *testing.T) {
 	if !strings.Contains(text, sseHeartbeat) {
 		t.Fatalf("stream = %q, want a heartbeat while the upstream was quiet", text)
 	}
-	if !strings.Contains(text, "data: done") {
+	if !strings.Contains(text, prefix+suffix) {
 		t.Fatalf("stream = %q, want the event that followed the pause", text)
 	}
 	// The heartbeat is written before the event it covers, never after it: a comment
@@ -195,5 +208,193 @@ func TestClientCancellationIsRecordedAsTheCause(t *testing.T) {
 	}
 	if record.Status != statusClientClosed {
 		t.Fatalf("record status = %d, want %d", record.Status, statusClientClosed)
+	}
+}
+
+// The upstream cannot answer until the client has actually received two
+// heartbeats. A buffered write or a timer started after Forward returns fails.
+func TestStreamHeartbeatBeforeHeadersAndAcrossRetry(t *testing.T) {
+	const event = "event: response.completed\ndata: {\"type\":\"response.completed\"}\n\n"
+	release := make(chan struct{})
+	var attempts atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		if attempts.Add(1) == 1 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		select {
+		case <-release:
+		case <-r.Context().Done():
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, event)
+	}))
+	defer upstream.Close()
+	server := streamServer(t, upstream, 20*time.Millisecond)
+	server.Engine.Policy = domain.RetryPolicy{MaxAttempts: 2, MaxAttemptsPerChannel: 2, RetryStatuses: map[int]struct{}{503: {}}}
+	log := &captureRequestLog{}
+	server.RequestLog = log
+	target := httptest.NewServer(server.Handler())
+	defer target.Close()
+	response := streamPost(t, target.URL+"/v1/responses")
+	defer response.Body.Close()
+	if response.StatusCode != 200 || response.Header.Get("Content-Type") != "text/event-stream" || response.Header.Get("X-Accel-Buffering") != "no" || response.Header.Get("X-Fluxgate-Request-Id") == "" {
+		t.Fatalf("unexpected headers: %d %v", response.StatusCode, response.Header)
+	}
+	buf := make([]byte, 2*len(sseHeartbeat))
+	if _, err := io.ReadFull(response.Body, buf); err != nil || string(buf) != sseHeartbeat+sseHeartbeat {
+		t.Fatalf("before headers: %q, %v", buf, err)
+	}
+	close(release)
+	body, err := io.ReadAll(response.Body)
+	if err != nil || strings.ReplaceAll(string(body), sseHeartbeat, "") != event {
+		t.Fatalf("after headers: %q, %v", body, err)
+	}
+	if record := log.only(t); record.Status != 200 || len(record.Attempts) != 2 || record.Attempts[0].StatusCode != 503 {
+		t.Fatalf("unexpected record: %+v", record)
+	}
+}
+
+func TestStreamClientDisconnectWhileWaitingForHeaders(t *testing.T) {
+	entered := make(chan struct{})
+	canceled := make(chan struct{})
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		close(entered)
+		<-r.Context().Done()
+		close(canceled)
+	}))
+	defer upstream.Close()
+	server := streamServer(t, upstream, 10*time.Millisecond)
+	server.Engine.Policy = domain.RetryPolicy{MaxAttempts: 3, MaxAttemptsPerChannel: 3}
+	log := &captureRequestLog{}
+	server.RequestLog = log
+	target := httptest.NewServer(server.Handler())
+	defer target.Close()
+	response := streamPost(t, target.URL+"/v1/responses")
+	defer response.Body.Close()
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("upstream did not receive the request")
+	}
+	response.Body.Close()
+	select {
+	case <-canceled:
+	case <-time.After(2 * time.Second):
+		t.Fatal("client disconnect did not cancel the upstream request")
+	}
+	target.Close() // Wait for the handler to finish logging the cancellation.
+	record := log.only(t)
+	if record.Status != statusClientClosed || record.ErrorCode != "client_canceled" || len(record.Attempts) != 1 || record.Attempts[0].Retryable {
+		t.Fatalf("unexpected cancellation record: %+v", record)
+	}
+}
+
+func TestStreamFailureAfterHeartbeat(t *testing.T) {
+	for _, tc := range []struct {
+		path          string
+		status        int
+		code, message string
+	}{
+		{"/v1/responses", 429, "upstream_rejected", "rate limited"},
+		{"/v1/messages", 429, "upstream_rejected", "rate limited"},
+		{"/v1/chat/completions", 429, "upstream_rejected", "rate limited"},
+		{"/v1/responses", 502, "upstream_invalid_stream", "event stream"},
+		{"/v1/responses", 504, "upstream_timeout", "response header timeout"},
+	} {
+		t.Run(strings.TrimPrefix(tc.path, "/v1/")+"/"+tc.code, func(t *testing.T) {
+			release := make(chan struct{})
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = io.Copy(io.Discard, r.Body)
+				select {
+				case <-release:
+				case <-r.Context().Done():
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				if tc.status == 429 {
+					w.WriteHeader(http.StatusTooManyRequests)
+					_, _ = io.WriteString(w, `{"error":{"message":"rate limited"}}`)
+					return
+				}
+				_, _ = io.WriteString(w, `{"unexpected":"non-stream"}`)
+			}))
+			defer upstream.Close()
+			server := streamServer(t, upstream, 10*time.Millisecond)
+			if tc.status == 504 {
+				transport := http.DefaultTransport.(*http.Transport).Clone()
+				transport.ResponseHeaderTimeout = 150 * time.Millisecond
+				server.Engine.Client = &http.Client{Transport: transport}
+				server.Engine.ResponseHeaderTimeout = transport.ResponseHeaderTimeout
+				defer transport.CloseIdleConnections()
+			}
+			log := &captureRequestLog{}
+			server.RequestLog = log
+			target := httptest.NewServer(server.Handler())
+			defer target.Close()
+			response := streamPost(t, target.URL+tc.path)
+			defer response.Body.Close()
+			if tc.status != 504 {
+				close(release)
+			}
+			body, err := io.ReadAll(response.Body)
+			if err != nil || response.StatusCode != http.StatusOK || !strings.HasPrefix(string(body), sseHeartbeat) {
+				t.Fatalf("response = %d %q, %v", response.StatusCode, body, err)
+			}
+			event := strings.ReplaceAll(string(body), sseHeartbeat, "")
+			prefix := "event: error\ndata: "
+			if tc.path == "/v1/chat/completions" {
+				prefix = "data: "
+			}
+			var payload map[string]any
+			if !strings.HasPrefix(event, prefix) || !strings.HasSuffix(event, "\n\n") || json.Unmarshal([]byte(strings.TrimPrefix(event, prefix)), &payload) != nil {
+				t.Fatalf("malformed error event %q", event)
+			}
+			if tc.path != "/v1/chat/completions" && payload["type"] != "error" {
+				t.Fatalf("missing error type in %q", event)
+			}
+			if tc.path != "/v1/responses" {
+				payload, _ = payload["error"].(map[string]any)
+			}
+			message, _ := payload["message"].(string)
+			if payload["status"] != float64(tc.status) || payload["code"] != tc.code || !strings.Contains(message, tc.message) || payload["request_id"] != response.Header.Get("X-Fluxgate-Request-Id") {
+				t.Fatalf("wrong error details in %q", event)
+			}
+			if record := log.only(t); record.Status != tc.status || record.ErrorCode != tc.code || len(record.Attempts) != 1 {
+				t.Fatalf("unexpected record: %+v", record)
+			}
+		})
+	}
+}
+
+func TestSlowJSONResponsesDoNotStartAnEventStream(t *testing.T) {
+	const answer = `{"result":"ok"}`
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(60 * time.Millisecond)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, answer)
+	}))
+	defer upstream.Close()
+	for _, tc := range []struct {
+		path     string
+		stream   bool
+		interval time.Duration
+	}{
+		{"/v1/responses", false, 10 * time.Millisecond},
+		{"/v1/responses/compact", true, 10 * time.Millisecond},
+		{"/v1/embeddings", true, 10 * time.Millisecond},
+		{"/v1/responses", true, 0},
+	} {
+		req := httptest.NewRequest(http.MethodPost, tc.path, strings.NewReader(`{"model":"gpt-4.1","stream":`+strconv.FormatBool(tc.stream)+`}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer test-key")
+		response := httptest.NewRecorder()
+		streamServer(t, upstream, tc.interval).Handler().ServeHTTP(response, req)
+		if response.Code != http.StatusOK || response.Header().Get("Content-Type") != "application/json" || response.Body.String() != answer {
+			t.Fatalf("%+v returned %d %v %q", tc, response.Code, response.Header(), response.Body.String())
+		}
 	}
 }

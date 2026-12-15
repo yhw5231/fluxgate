@@ -47,7 +47,8 @@ services:
       FLUXGATE_REQUEST_TIMEOUT: "${FLUXGATE_REQUEST_TIMEOUT:-120s}"
       # 流式（SSE）回答的静默上限：上游两次输出之间最长停顿，不受上面的端到端超时约束
       FLUXGATE_STREAM_IDLE_TIMEOUT: "${FLUXGATE_STREAM_IDLE_TIMEOUT:-2m}"
-      # 流式回答静默时写给客户端的心跳间隔，必须小于静默上限；0s 关闭
+      # 等待上游响应头、重试和流式事件间隔期间，网关向客户端发送 SSE 心跳。0s 关闭心跳。
+      # 心跳间隔应小于上游静默上限和下游空闲超时。首次心跳发出后，后续错误通过 SSE 返回。
       FLUXGATE_STREAM_KEEPALIVE: "${FLUXGATE_STREAM_KEEPALIVE:-15s}"
       # 生成类请求（图片、视频）的超时；上游做出成品才会应答，故长于普通请求超时
       FLUXGATE_MEDIA_REQUEST_TIMEOUT: "${FLUXGATE_MEDIA_REQUEST_TIMEOUT:-10m}"
