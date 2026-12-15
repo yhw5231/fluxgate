@@ -15,9 +15,10 @@ import (
 )
 
 const (
-	defaultAddress             = ":8081"
-	defaultDatabasePath        = "../data/hub.db"
-	defaultMaxRequestBodyBytes = int64(8 << 20)
+	defaultAddress      = ":8081"
+	defaultDatabasePath = "../data/hub.db"
+	// DefaultMaxRequestBodyBytes limits the whole proxy request, including inline images.
+	DefaultMaxRequestBodyBytes = int64(48 << 20)
 	// defaultRequestTimeout bounds one upstream attempt end to end for a request
 	// answered as a single body, and how long a streamed request may wait for its
 	// first response byte. The console can override this process default live.
@@ -281,7 +282,7 @@ func Default() Config {
 		Address:               defaultAddress,
 		DatabasePath:          defaultDatabasePath,
 		TrafficTimezone:       traffic.DefaultTimezone,
-		MaxRequestBodyBytes:   defaultMaxRequestBodyBytes,
+		MaxRequestBodyBytes:   DefaultMaxRequestBodyBytes,
 		RequestTimeout:        defaultRequestTimeout,
 		StreamIdleTimeout:     defaultStreamIdleTimeout,
 		StreamKeepAlive:       defaultStreamKeepAlive,

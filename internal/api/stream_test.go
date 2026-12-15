@@ -1,8 +1,12 @@
 package api
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
+	"image"
+	"image/png"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -396,5 +400,159 @@ func TestSlowJSONResponsesDoNotStartAnEventStream(t *testing.T) {
 		if response.Code != http.StatusOK || response.Header().Get("Content-Type") != "application/json" || response.Body.String() != answer {
 			t.Fatalf("%+v returned %d %v %q", tc, response.Code, response.Header(), response.Body.String())
 		}
+	}
+}
+
+func TestResponsesStreamFailureAfterOutputIsRecorded(t *testing.T) {
+	const output = "data: {\"type\":\"response.output_text.delta\",\"delta\":\"hello\"}\n\n"
+	for _, tail := range []string{"", "event: error\ndata: {\"type\":\"error\",\"message\":\"Upstream request failed\"}\n\n"} {
+		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = io.WriteString(w, output+tail)
+		}))
+		t.Cleanup(upstream.Close)
+		server := streamServer(t, upstream, 0)
+		server.Engine.Policy = domain.RetryPolicy{MaxAttempts: 2, MaxAttemptsPerChannel: 2, RetryStatuses: map[int]struct{}{502: {}}}
+		log := &captureRequestLog{}
+		server.RequestLog = log
+		target := httptest.NewServer(server.Handler())
+		t.Cleanup(target.Close)
+		response := streamPost(t, target.URL+"/v1/responses")
+		got, err := io.ReadAll(response.Body)
+		response.Body.Close()
+		target.Close() // A Content-Length response can finish before deferred logging.
+		if err != nil || string(got) != output+tail || response.StatusCode != 200 {
+			t.Fatalf("response=%d %q, %v", response.StatusCode, got, err)
+		}
+		record := log.only(t)
+		if record.Status != 502 || record.ErrorCode != "upstream_stream_interrupted" || len(record.Attempts) != 1 || record.Attempts[0].StatusCode != 200 || record.Attempts[0].Error == "" || !record.Attempts[0].Retryable {
+			t.Fatalf("unexpected interrupted stream record: %+v", record)
+		}
+	}
+}
+
+func TestResponsesStreamHeartbeatWhileCheckingOpening(t *testing.T) {
+	const completed = "data: {\"type\":\"response.completed\"}\n\n"
+	var calls atomic.Int32
+	release := make(chan struct{})
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		if calls.Add(1) == 1 {
+			_, _ = io.WriteString(w, "data: {\"type\":\"response.created\"}\n\n")
+			w.(http.Flusher).Flush()
+			select {
+			case <-release:
+			case <-r.Context().Done():
+				return
+			}
+			_, _ = io.WriteString(w, "event: error\ndata: {\"message\":\"Upstream request failed\"}\n\n")
+			w.(http.Flusher).Flush()
+			// Retrying must close the rejected stream without waiting for EOF.
+			<-r.Context().Done()
+			return
+		}
+		_, _ = io.WriteString(w, completed)
+	}))
+	defer upstream.Close()
+	server := streamServer(t, upstream, 10*time.Millisecond)
+	server.Engine.Policy = domain.RetryPolicy{MaxAttempts: 2, MaxAttemptsPerChannel: 2, RetryStatuses: map[int]struct{}{502: {}}}
+	log := &captureRequestLog{}
+	server.RequestLog = log
+	target := httptest.NewServer(server.Handler())
+	defer target.Close()
+	response := streamPost(t, target.URL+"/v1/responses")
+	defer response.Body.Close()
+	buf := make([]byte, len(sseHeartbeat))
+	if _, err := io.ReadFull(response.Body, buf); err != nil || string(buf) != sseHeartbeat {
+		t.Fatalf("opening heartbeat: %q, %v", buf, err)
+	}
+	close(release)
+	got, err := io.ReadAll(response.Body)
+	if err != nil || strings.ReplaceAll(string(got), sseHeartbeat, "") != completed {
+		t.Fatalf("body=%q, err=%v", got, err)
+	}
+	record := log.only(t)
+	if record.Failed() || len(record.Attempts) != 2 || record.Attempts[0].StatusCode != 200 || !strings.Contains(record.Attempts[0].Error, "Upstream request failed") {
+		t.Fatalf("unexpected record: %+v", record)
+	}
+}
+
+func postResponsesStream(server *Server, body string) *httptest.ResponseRecorder {
+	request := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(body))
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Authorization", "Bearer test-key")
+	response := httptest.NewRecorder()
+	server.Handler().ServeHTTP(response, request)
+	return response
+}
+
+func TestResponsesStreamImageUploadAndRetry(t *testing.T) {
+	// Keep a valid inline PNG larger than the stream's opening buffer.
+	var picture bytes.Buffer
+	encoder := png.Encoder{CompressionLevel: png.NoCompression}
+	if err := encoder.Encode(&picture, image.NewNRGBA(image.Rect(0, 0, 160, 128))); err != nil {
+		t.Fatal(err)
+	}
+	url := "data:image/png;base64," + base64.StdEncoding.EncodeToString(picture.Bytes())
+	if len(url) <= 64<<10 {
+		t.Fatal("test image is too small")
+	}
+	body := `{"model":"gpt-4.1","stream":true,"input":[{"role":"user","content":[{"type":"input_image","image_url":"` + url + `"}]}]}`
+	const completed = "data: {\"type\":\"response.completed\"}\n\n"
+	var calls atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got, err := io.ReadAll(r.Body)
+		if err != nil || !json.Valid(got) || !bytes.Contains(got, []byte(`"`+url+`"`)) {
+			t.Errorf("inline PNG missing or changed in %d-byte request, err=%v", len(got), err)
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		if calls.Add(1) == 1 {
+			_, _ = io.WriteString(w, "event: error\ndata: {\"message\":\"Upstream request failed\"}\n\n")
+			return
+		}
+		_, _ = io.WriteString(w, completed)
+	}))
+	defer upstream.Close()
+	server := streamServer(t, upstream, 0)
+	server.Engine.Policy = domain.RetryPolicy{MaxAttempts: 2, MaxAttemptsPerChannel: 2, RetryStatuses: map[int]struct{}{502: {}}}
+	server.MaxRequestBodyBytes = int64(len(body)) // An upload exactly at the limit must pass.
+	response := postResponsesStream(server, body)
+	if response.Code != http.StatusOK || response.Body.String() != completed || calls.Load() != 2 {
+		t.Fatalf("upload=%d bytes, status=%d, attempts=%d, body=%q", len(body), response.Code, calls.Load(), response.Body.String())
+	}
+	// Even legal whitespace counts toward the separate JSON upload limit.
+	response = postResponsesStream(server, body+" ")
+	if response.Code != http.StatusRequestEntityTooLarge || !strings.Contains(response.Body.String(), `"request_too_large"`) || calls.Load() != 2 {
+		t.Fatalf("oversize upload: status=%d, attempts=%d, body=%q", response.Code, calls.Load(), response.Body.String())
+	}
+}
+
+func TestResponsesStreamRetriesExhausted(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, "event: error\ndata: {\"message\":\"Upstream request failed\"}\n\n")
+	}))
+	defer upstream.Close()
+	server := streamServer(t, upstream, 0)
+	server.Engine.Policy = domain.RetryPolicy{MaxAttempts: 2, MaxAttemptsPerChannel: 2, RetryStatuses: map[int]struct{}{502: {}}}
+	response := postResponsesStream(server, `{"model":"gpt-4.1","stream":true}`)
+	var failure struct {
+		Error struct {
+			Code           string `json:"code"`
+			Message        string `json:"message"`
+			RequestID      string `json:"request_id"`
+			ChannelID      string `json:"channel_id"`
+			UpstreamStatus int    `json:"upstream_status"`
+			Attempts       int    `json:"attempts"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &failure); err != nil {
+		t.Fatal(err)
+	}
+	got := failure.Error
+	if response.Code != http.StatusBadGateway || got.Code != "upstream_unavailable" || got.ChannelID != "stream" ||
+		got.UpstreamStatus != 200 || got.Attempts != 2 || !strings.Contains(got.Message, "Upstream request failed") ||
+		got.RequestID == "" || got.RequestID != response.Header().Get("X-Fluxgate-Request-Id") {
+		t.Fatalf("status=%d error=%+v", response.Code, got)
 	}
 }

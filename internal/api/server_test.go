@@ -367,6 +367,7 @@ func TestProxyEnforcesRequestBodyLimit(t *testing.T) {
 		"/v1/chat/completions",
 		strings.NewReader(`{"model":"gpt-4.1"}`),
 	)
+	request.ContentLength = -1 // Enforce the limit even without a declared length.
 	request.Header.Set("Authorization", "Bearer test-key")
 	response := httptest.NewRecorder()
 

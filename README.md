@@ -1288,7 +1288,21 @@ headers, including during retries, and between complete events. Heartbeats
 keep idle connections open. They cannot extend an absolute client deadline or
 any upstream timeout.
 
-If the final upstream headers arrive before the first heartbeat, the client
+For native `/v1/responses` event streams, the gateway holds up to 64 KiB of
+opening events while checking for a retryable upstream error or an early
+disconnect. Dispatch heartbeats continue during this check. The normal retry
+and failover limits apply until the first output, tool call, unrecognized
+event, or the buffer limit. After that point the gateway never replays the
+request. The request log retains the original upstream HTTP status alongside
+any stream failure. Only `response.completed` or `response.incomplete` marks
+an orderly end for the circuit breaker.
+
+The 64 KiB limit applies to the retry buffer alone. Larger events and answers
+are forwarded in full. Uploads have a separate limit, `FLUXGATE_MAX_BODY_BYTES`
+(default 48 MiB), which counts the entire request body including Base64-encoded
+images. Oversized uploads return `413 request_too_large` before dispatch.
+
+If the gateway accepts a response before the first heartbeat, the client
 receives the original HTTP status, including for JSON errors. A heartbeat sent
 first opens an HTTP 200 event stream. A later dispatch failure or rejection
 then arrives as an SSE error with a status and request ID. The request log
@@ -1436,7 +1450,7 @@ body mutations (`delete`/`override` JSON paths) are JSON-pointer paths and so ar
 not applied to a form. The `model` field is required, as it is for a JSON request:
 without one the gateway cannot tell which route the request belongs to and answers
 `400 missing_model`. The upload is bounded by `FLUXGATE_MAX_BODY_BYTES` (default
-8 MiB) like every other request body, and `413 request_too_large` is the answer when
+48 MiB) like every other request body, and `413 request_too_large` is the answer when
 it is exceeded.
 
 #### Following up on a video job
@@ -1683,7 +1697,7 @@ models and minus models with no channel the key may use.
 - `FLUXGATE_MANAGEMENT_TOKEN`: Optional bearer token accepted by the management endpoints alongside a console session. Empty by default; console sign-in does not use it.
 - `FLUXGATE_ADMIN_PASSWORD`: Initial password for the console administrator account. Empty by default, which makes the gateway create `admin` / `admin` and require a change at first sign-in. The container entrypoint passes it to `admin create` on first start. Ignored once the account exists.
 - `FLUXGATE_ADMIN_USERNAME`: Username for the console administrator account. Default: `admin`.
-- `FLUXGATE_MAX_BODY_BYTES`: Maximum accepted JSON request body size. Default: 8 MiB.
+- `FLUXGATE_MAX_BODY_BYTES`: Maximum proxy request body size in bytes, including multipart uploads. Defaults to 48 MiB (50331648 bytes).
 - `FLUXGATE_INTEGRITY_CHECK`: Run `PRAGMA quick_check` against the configuration database at startup and refuse to start when it fails. Default: `true`. Disable it only if start-up time on a very large database matters more than detecting a damaged file.
 
 ### Retry settings

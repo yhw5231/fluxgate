@@ -70,7 +70,8 @@ type Result struct {
 	Attempt  domain.Attempt
 	// Trace lists every upstream attempt the request made, in order, including the
 	// attempts that failed. It is filled in on the error path as well, so a caller
-	// can record what happened to a request that could not be served.
+	// can record what happened to a request that could not be served. For a native
+	// Responses stream, read the final trace only after relaying the body.
 	Trace domain.RequestTrace
 }
 
@@ -421,6 +422,29 @@ func (e *Engine) Forward(ctx context.Context, input domain.Request) (Result, err
 		} else {
 			response.Body = &keySlotBody{ReadCloser: response.Body, release: release}
 		}
+		statusCode := 0
+		if response != nil {
+			statusCode = response.StatusCode
+		}
+		success := dispatchErr == nil && statusCode >= http.StatusOK && statusCode < http.StatusMultipleChoices
+		traced.StatusCode = statusCode
+		var stream *responsesStream
+		if success && !conversion.Active() && isResponsesStream(input, response) {
+			// Keep dispatch heartbeats running until this attempt can be accepted.
+			stream = &responsesStream{ReadCloser: response.Body, policy: retry, credential: strings.TrimSpace(channel.APIKey)}
+			response.Body = stream
+			dispatchErr = stream.probe()
+			if ctx.Err() != nil {
+				dispatchErr = ctx.Err()
+			}
+			if dispatchErr != nil {
+				// A failed stream can stay open indefinitely. Never drain it or
+				// hold its concurrency slot while selecting another channel.
+				_ = response.Body.Close()
+				response = nil
+				success = false
+			}
+		}
 		traced.DurationMS = now().Sub(attempt.StartedAt).Milliseconds()
 		// The caller has gone away. Keep this attempt in the trace without
 		// retrying it or counting it against the upstream's circuit breaker.
@@ -432,11 +456,6 @@ func (e *Engine) Forward(ctx context.Context, input domain.Request) (Result, err
 			trace.Attempts = append(trace.Attempts, traced)
 			return Result{Trace: trace}, ctx.Err()
 		}
-		statusCode := 0
-		if response != nil {
-			statusCode = response.StatusCode
-		}
-		success := dispatchErr == nil && statusCode >= http.StatusOK && statusCode < http.StatusMultipleChoices
 		retryable := dispatchErr != nil || (!success && isRetryableStatus(retry, statusCode))
 		if !retryable && input.OnFinalHeaders != nil {
 			input.OnFinalHeaders()
@@ -448,9 +467,10 @@ func (e *Engine) Forward(ctx context.Context, input domain.Request) (Result, err
 			if trackResponse {
 				response.Body = captureResponseTurns(response.Body, response.Header.Get("Content-Type"), channel.CredentialKey(), channel.ID, trackedResponseTurns, e.responseTurns())
 			}
-			traced.StatusCode = response.StatusCode
 			trace.Attempts = append(trace.Attempts, traced)
-			if e.Observer != nil {
+			if stream != nil {
+				stream.track(ctx, e.Observer, attempt, &trace.Attempts[len(trace.Attempts)-1], now)
+			} else if e.Observer != nil {
 				e.Observer.RecordSuccess(attempt)
 			}
 			return Result{Response: response, Attempt: attempt, Trace: trace}, nil
@@ -466,7 +486,6 @@ func (e *Engine) Forward(ctx context.Context, input domain.Request) (Result, err
 			e.Observer.RecordFailure(lastFailure)
 		}
 
-		traced.StatusCode = statusCode
 		traced.Retryable = retryable
 		if dispatchErr != nil {
 			traced.Error = dispatchErr.Error()

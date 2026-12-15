@@ -18,8 +18,8 @@ func TestDefaultProductionSettings(t *testing.T) {
 	if cfg.TrafficTimezone != traffic.DefaultTimezone {
 		t.Fatalf("traffic timezone = %q, want %q", cfg.TrafficTimezone, traffic.DefaultTimezone)
 	}
-	if cfg.MaxRequestBodyBytes <= 0 || cfg.RequestTimeout <= 0 {
-		t.Fatal("default request limits must be positive")
+	if cfg.MaxRequestBodyBytes != 48<<20 {
+		t.Fatalf("MaxRequestBodyBytes = %d, want 48 MiB", cfg.MaxRequestBodyBytes)
 	}
 	if cfg.RequestTimeout != 120*time.Second || cfg.Policy().RequestTimeout != 120*time.Second {
 		t.Fatalf("request timeout = %s / policy %s, want 120s", cfg.RequestTimeout, cfg.Policy().RequestTimeout)

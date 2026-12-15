@@ -19,6 +19,7 @@ import (
 
 	"github.com/yhw5231/fluxgate/internal/breaker"
 	"github.com/yhw5231/fluxgate/internal/clientprofile"
+	"github.com/yhw5231/fluxgate/internal/config"
 	"github.com/yhw5231/fluxgate/internal/console"
 	"github.com/yhw5231/fluxgate/internal/domain"
 	"github.com/yhw5231/fluxgate/internal/policy"
@@ -879,7 +880,13 @@ func (s *Server) handleProxy(endpoint proxyEndpoint) http.HandlerFunc {
 
 		limit := s.MaxRequestBodyBytes
 		if limit <= 0 {
-			limit = 8 << 20
+			limit = config.DefaultMaxRequestBodyBytes
+		}
+		// Reject known oversized uploads before buffering them. The reader
+		// still enforces the limit for chunked requests and unknown lengths.
+		if r.ContentLength > limit {
+			refuse(http.StatusRequestEntityTooLarge, "request_too_large", "request body exceeds the configured limit", nil)
+			return
 		}
 		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
 		if err != nil {

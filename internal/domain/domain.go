@@ -572,8 +572,8 @@ type Request struct {
 	// whole-request deadline would cut a healthy long answer off and leave the
 	// upstream recording a request it was asked to cancel.
 	Stream bool
-	// OnFinalHeaders runs once the engine accepts a response, before it reads
-	// any body bytes for error logging or conversion. Retried attempts skip it.
+	// OnFinalHeaders runs once the engine accepts a response. A native Responses
+	// stream may first be checked for early errors. Retried attempts skip it.
 	OnFinalHeaders func() `json:"-"`
 	// RequestID identifies this downstream request. It travels into every attempt
 	// the request makes, which is what lets a circuit count one failing request
