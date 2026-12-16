@@ -690,21 +690,24 @@ const (
 type RequestRecord struct {
 	// ID is the row the record was stored as, which is what a view reads forward
 	// from when it refreshes. It is zero for a record that has not been stored.
-	ID           int64
-	RequestID    string
-	At           time.Time
-	Method       string
-	Path         string
-	ClientIP     string
-	KeyID        int64
-	KeyName      string
-	Model        string
-	Stream       bool
-	Status       int
-	ErrorCode    string
-	ErrorMessage string
-	DurationMS   int64
-	Attempts     []AttemptTrace
+	ID        int64
+	RequestID string
+	At        time.Time
+	Method    string
+	Path      string
+	ClientIP  string
+	KeyID     int64
+	KeyName   string
+	Model     string
+	// ReasoningEffort is the level explicitly requested by the caller. Empty
+	// means it was not specified; model defaults are left to the upstream.
+	ReasoningEffort string
+	Stream          bool
+	Status          int
+	ErrorCode       string
+	ErrorMessage    string
+	DurationMS      int64
+	Attempts        []AttemptTrace
 	// Source is one of the RequestSource constants. An empty value means a client
 	// request, which is what every record was before probes were logged here too.
 	Source string

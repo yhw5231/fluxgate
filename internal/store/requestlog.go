@@ -35,6 +35,7 @@ const gatewayRequestLogDDL = `CREATE TABLE IF NOT EXISTS gateway_request_log (
 	key_id INTEGER NOT NULL DEFAULT 0,
 	key_name TEXT NOT NULL DEFAULT '',
 	model TEXT NOT NULL DEFAULT '',
+	reasoning_effort TEXT NOT NULL DEFAULT '',
 	stream INTEGER NOT NULL DEFAULT 0,
 	status INTEGER NOT NULL DEFAULT 0,
 	error_code TEXT NOT NULL DEFAULT '',
@@ -46,9 +47,8 @@ const gatewayRequestLogDDL = `CREATE TABLE IF NOT EXISTS gateway_request_log (
 )`
 
 // EnsureRequestLogSchema creates the request log on a database that does not have
-// it yet, and gives a table created before probes were logged the column that says
-// what made each request. It is called at startup, so the console's request view
-// works from the first request on.
+// it yet, and adds fields absent from older versions of the log. It is called at
+// startup, so the console's request view works from the first request on.
 func (s *SQLiteStore) EnsureRequestLogSchema(ctx context.Context) error {
 	if _, err := s.db.ExecContext(ctx, gatewayRequestLogDDL); err != nil {
 		return fmt.Errorf("create gateway_request_log: %w", err)
@@ -56,6 +56,11 @@ func (s *SQLiteStore) EnsureRequestLogSchema(ctx context.Context) error {
 	// A database created before probes were logged has no source column, and every
 	// record it holds was a client request.
 	if err := s.addColumnIfMissing(ctx, "gateway_request_log", "source", "TEXT NOT NULL DEFAULT 'proxy'"); err != nil {
+		return err
+	}
+	// Older records did not keep the requested effort; an empty value preserves
+	// that absence rather than guessing a model-specific default.
+	if err := s.addColumnIfMissing(ctx, "gateway_request_log", "reasoning_effort", "TEXT NOT NULL DEFAULT ''"); err != nil {
 		return err
 	}
 	return nil
@@ -76,9 +81,9 @@ func (s *SQLiteStore) AppendRequestRecord(ctx context.Context, record domain.Req
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if _, err := s.db.ExecContext(ctx, `INSERT INTO gateway_request_log (
-		request_id, created_at, method, path, client_ip, key_id, key_name, model,
+		request_id, created_at, method, path, client_ip, key_id, key_name, model, reasoning_effort,
 		stream, status, error_code, error_message, duration_ms, attempts, detail, source
-	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		strings.TrimSpace(record.RequestID),
 		createdAt.UTC().Format(time.RFC3339Nano),
 		record.Method,
@@ -87,6 +92,7 @@ func (s *SQLiteStore) AppendRequestRecord(ctx context.Context, record domain.Req
 		record.KeyID,
 		record.KeyName,
 		record.Model,
+		record.ReasoningEffort,
 		boolInt(record.Stream),
 		record.Status,
 		record.ErrorCode,
@@ -155,7 +161,7 @@ func (s *SQLiteStore) ListRequestRecords(ctx context.Context, filter RequestLogF
 	}
 
 	where, args := requestLogWhere(filter)
-	query := `SELECT id, request_id, created_at, method, path, client_ip, key_id, key_name, model,
+	query := `SELECT id, request_id, created_at, method, path, client_ip, key_id, key_name, model, reasoning_effort,
 		stream, status, error_code, error_message, duration_ms, detail, source FROM gateway_request_log` +
 		where + " ORDER BY id DESC LIMIT ? OFFSET ?"
 	args = append(args, limit, offset)
@@ -237,7 +243,7 @@ func scanRequestRecord(row rowScanner) (domain.RequestRecord, error) {
 		detail    string
 	)
 	if err := row.Scan(&record.ID, &record.RequestID, &createdAt, &record.Method, &record.Path,
-		&record.ClientIP, &record.KeyID, &record.KeyName, &record.Model, &stream, &record.Status,
+		&record.ClientIP, &record.KeyID, &record.KeyName, &record.Model, &record.ReasoningEffort, &stream, &record.Status,
 		&record.ErrorCode, &record.ErrorMessage, &record.DurationMS, &detail, &record.Source); err != nil {
 		return domain.RequestRecord{}, fmt.Errorf("scan request record: %w", err)
 	}

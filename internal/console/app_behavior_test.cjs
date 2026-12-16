@@ -32,7 +32,14 @@ function loadConsole() {
       this.disabled = false;
       this.hidden = false;
       this.className = '';
-      this.classList = { add: name => { this.className += ' ' + name; } };
+      this.classList = {
+        add: name => { this.className += ' ' + name; },
+        toggle: (name, enabled) => {
+          const classes = this.className.split(/\s+/).filter(value => value && value !== name);
+          if (enabled) classes.push(name);
+          this.className = classes.join(' ');
+        }
+      };
       this.value = '';
       this.ownText = '';
     }
@@ -64,9 +71,11 @@ function loadConsole() {
     querySelector(selector) { return this.querySelectorAll(selector)[0] || null; }
   }
   const requests = [];
+  const clipboard = [];
   const intervals = new Set();
   const context = {
     document, console,
+    navigator: { clipboard: { writeText(value) { clipboard.push(value); return Promise.resolve(); } } },
     window: {
       location: { pathname: '/gateway/console/' },
       setInterval(tick) { intervals.add(tick); return tick; },
@@ -85,7 +94,7 @@ function loadConsole() {
     checkClientVersions,renderProfiles,showSettingsView,policyField,attemptResponseCell,runProbeSweep,probeUpstreamNow,probeChannelNow,probeScheduleText,probeBadge,resetLines,lineDetailRow,LINE_LEADING_MODEL,actionCell,buildField,createKeysField,createModelPicker,upstreamAPILabel,
     openUpstreamHelp,closeUpstreamHelp,upstreamHelpKeydown,renderUpstreamHelp,renderBreakers,
     duplicateUpstream,copyUpstream,nextCopyName,openConfirm,closeConfirm,runConfirm,
-    bindRequestPager,renderRequestPager,requestPages,requestsQuery,goToRequestPage,applyRequestLog,requestStatusBadge,
+    bindRequestPager,renderRequestPager,requestPages,requestsQuery,goToRequestPage,applyRequestLog,requestStatusBadge,renderRequests,requestReasoningCell,
     renderUsage,usageRetentionText,clearUsageLog,handleClearedUsage,
     stubEffects(effects){showNotice=effects.notice;showBanner=effects.banner;showAuth=effects.auth;refresh=effects.refresh;}};
     if (document.readyState === 'loading')`);
@@ -132,7 +141,7 @@ function loadConsole() {
   ui.els.confirmFeedback = new Node('p');
   ui.els.confirmSubmit = button('确定');
   ui.els.confirmCancel = button('取消');
-  return { ui, effects, requests, intervals, document, siteButtons, channelButtons, button, Node };
+  return { ui, effects, requests, clipboard, intervals, document, siteButtons, channelButtons, button, Node };
 }
 
 function plain(value) { return JSON.parse(JSON.stringify(value)); }
@@ -569,6 +578,44 @@ function testRequestFailureBadges() {
   assert.equal(ui.requestStatusBadge({status: 0, failed: true}).textContent, '未转发');
 }
 
+async function testRequestReasoning() {
+  const { ui, Node, button, clipboard } = loadConsole();
+  for (const level of ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'ultra']) {
+    assert.equal(ui.requestReasoningCell({reasoning_effort: level}).textContent, level,
+      'reasoning levels retain the requested spelling, including unknown levels');
+  }
+  for (const value of [undefined, null, '', '   ']) {
+    const node = ui.requestReasoningCell({reasoning_effort: value});
+    assert.equal(node.textContent, '未指定');
+    assert.match(node.title, /默认值未知/);
+  }
+  const unsafe = '<img src=x onerror=alert(1)>';
+  const unknown = ui.requestReasoningCell({reasoning_effort: unsafe});
+  assert.equal(unknown.textContent, unsafe);
+  assert.equal(unknown.children.length, 0, 'unknown levels are rendered as plain text');
+
+  for (const key of ['requestsBody', 'requestsMeta', 'requestsRetention', 'requestsTable', 'requestsEmpty']) {
+    ui.els[key] = new Node(key === 'requestsTable' ? 'table' : 'div');
+  }
+  ui.els.requestsFailed = button('只看失败');
+  ui.els.requestsTable.appendChild(new Node('thead'));
+  const record = {id: 1, request_id: 'req-reasoning', model: 'gpt-test', path: '/v1/responses',
+    reasoning_effort: 'xhigh', status: 200, duration_ms: 12, attempts: []};
+  ui.applyRequestLog({ok: true, body: {requests: [record, {...record, id: 2, reasoning_effort: undefined}], total: 2}});
+  ui.renderRequests();
+  const headers = ui.els.requestsTable.querySelectorAll('th').map(node => node.textContent);
+  assert.deepEqual(headers.slice(2, 5), ['模型', '推理等级', '线路']);
+  assert.equal(ui.els.requestsBody.children[0].children[3].textContent, 'xhigh');
+  assert.equal(ui.els.requestsBody.children[1].children[3].textContent, '未指定', 'old records do not assume a model default');
+  ui.els.requestsBody.children[0].querySelector('button').listeners.click({stopPropagation() {}});
+  const details = ui.els.requestsBody.children[1].children[0];
+  assert.equal(details.colSpan, headers.length, 'expanded records cover the added column');
+  assert.match(details.textContent, /推理等级xhigh/);
+  details.querySelector('.copy-button').click();
+  await Promise.resolve();
+  assert.match(clipboard.at(-1), /推理等级: xhigh\n/);
+}
+
 function modelLines(picker) {
   return picker.wrapper.querySelectorAll('.model-line').map(line => ({
     box: line.children[0], name: line.querySelector('.model-exposed'), target: line.querySelector('.model-target')
@@ -855,9 +902,10 @@ function testDailyUsage() {
   await testModelListingPreservesAliases();
   testRequestPager();
   testRequestFailureBadges();
+  await testRequestReasoning();
   testBreakerHistory();
   await testModelCooldownReset();
   testBreakerTable();
   testDailyUsage();
-  console.log('console behavior tests passed (client versions, probes, upstream copy, help/editor, model picker, request pager/status, breaker table, breaker history, daily usage)');
+  console.log('console behavior tests passed (client versions, probes, upstream copy, help/editor, model picker, request pager/status/reasoning, breaker table, breaker history, daily usage)');
 })().catch(error => { console.error(error); process.exitCode = 1; });

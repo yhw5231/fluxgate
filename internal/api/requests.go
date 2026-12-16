@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -50,22 +51,23 @@ const requestLogRecordLimit = 20
 
 // requestRecord is one stored record as the management API answers with it.
 type requestRecord struct {
-	ID           int64                 `json:"id"`
-	RequestID    string                `json:"request_id"`
-	At           string                `json:"at"`
-	Method       string                `json:"method"`
-	Path         string                `json:"path"`
-	ClientIP     string                `json:"client_ip,omitempty"`
-	KeyID        int64                 `json:"key_id"`
-	KeyName      string                `json:"key_name"`
-	Model        string                `json:"model"`
-	Stream       bool                  `json:"stream"`
-	Status       int                   `json:"status"`
-	Failed       bool                  `json:"failed"`
-	ErrorCode    string                `json:"error_code,omitempty"`
-	ErrorMessage string                `json:"error_message,omitempty"`
-	DurationMS   int64                 `json:"duration_ms"`
-	Attempts     []domain.AttemptTrace `json:"attempts"`
+	ID              int64                 `json:"id"`
+	RequestID       string                `json:"request_id"`
+	At              string                `json:"at"`
+	Method          string                `json:"method"`
+	Path            string                `json:"path"`
+	ClientIP        string                `json:"client_ip,omitempty"`
+	KeyID           int64                 `json:"key_id"`
+	KeyName         string                `json:"key_name"`
+	Model           string                `json:"model"`
+	ReasoningEffort string                `json:"reasoning_effort"`
+	Stream          bool                  `json:"stream"`
+	Status          int                   `json:"status"`
+	Failed          bool                  `json:"failed"`
+	ErrorCode       string                `json:"error_code,omitempty"`
+	ErrorMessage    string                `json:"error_message,omitempty"`
+	DurationMS      int64                 `json:"duration_ms"`
+	Attempts        []domain.AttemptTrace `json:"attempts"`
 	// Source says what made the request: a client ("proxy") or the gateway's own
 	// account probe ("probe").
 	Source string `json:"source,omitempty"`
@@ -111,23 +113,24 @@ func (s *Server) handleRequestLog(w http.ResponseWriter, r *http.Request) {
 			attempts = []domain.AttemptTrace{}
 		}
 		shaped = append(shaped, requestRecord{
-			ID:           record.ID,
-			RequestID:    record.RequestID,
-			At:           record.At.UTC().Format(time.RFC3339Nano),
-			Method:       record.Method,
-			Path:         record.Path,
-			ClientIP:     record.ClientIP,
-			KeyID:        record.KeyID,
-			KeyName:      record.KeyName,
-			Model:        record.Model,
-			Stream:       record.Stream,
-			Status:       record.Status,
-			Failed:       record.Failed(),
-			ErrorCode:    record.ErrorCode,
-			ErrorMessage: record.ErrorMessage,
-			DurationMS:   record.DurationMS,
-			Attempts:     attempts,
-			Source:       record.Source,
+			ID:              record.ID,
+			RequestID:       record.RequestID,
+			At:              record.At.UTC().Format(time.RFC3339Nano),
+			Method:          record.Method,
+			Path:            record.Path,
+			ClientIP:        record.ClientIP,
+			KeyID:           record.KeyID,
+			KeyName:         record.KeyName,
+			Model:           record.Model,
+			ReasoningEffort: record.ReasoningEffort,
+			Stream:          record.Stream,
+			Status:          record.Status,
+			Failed:          record.Failed(),
+			ErrorCode:       record.ErrorCode,
+			ErrorMessage:    record.ErrorMessage,
+			DurationMS:      record.DurationMS,
+			Attempts:        attempts,
+			Source:          record.Source,
 		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -145,6 +148,37 @@ func (s *Server) handleRequestLog(w http.ResponseWriter, r *http.Request) {
 		},
 		"generated_at": time.Now().UTC().Format(time.RFC3339Nano),
 	})
+}
+
+// requestReasoningEffort reads the caller's explicit level using the endpoint's
+// own field. It is observational: malformed fields stay with the upstream for
+// validation, and omitted levels are never guessed from a model name.
+func requestReasoningEffort(path string, body []byte) string {
+	api := protocol.APIForPath(path)
+	if api == "" {
+		return ""
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(body, &fields); err != nil {
+		return ""
+	}
+	raw := fields["reasoning_effort"]
+	if api != protocol.APIChatCompletions {
+		container := "reasoning"
+		if api == protocol.APIClaude {
+			container = "output_config"
+		}
+		var nested map[string]json.RawMessage
+		if err := json.Unmarshal(fields[container], &nested); err != nil {
+			return ""
+		}
+		raw = nested["effort"]
+	}
+	var effort string
+	if err := json.Unmarshal(raw, &effort); err != nil {
+		return ""
+	}
+	return effort
 }
 
 // handleRequestLogClear empties the log, which is how an operator clears the

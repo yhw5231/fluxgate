@@ -22,19 +22,20 @@ func TestRequestLogStoresAndReturnsRecords(t *testing.T) {
 
 	at := time.Date(2026, time.September, 20, 9, 30, 0, 0, time.UTC)
 	record := domain.RequestRecord{
-		RequestID:    "req-abc",
-		At:           at,
-		Method:       "POST",
-		Path:         "/v1/chat/completions",
-		ClientIP:     "203.0.113.7",
-		KeyID:        4,
-		KeyName:      "内部服务",
-		Model:        "gpt-4o",
-		Stream:       true,
-		Status:       502,
-		ErrorCode:    "upstream_unavailable",
-		ErrorMessage: "upstream request failed after attempt 2 with status 429",
-		DurationMS:   812,
+		RequestID:       "req-abc",
+		At:              at,
+		Method:          "POST",
+		Path:            "/v1/chat/completions",
+		ClientIP:        "203.0.113.7",
+		KeyID:           4,
+		KeyName:         "内部服务",
+		Model:           "gpt-4o",
+		ReasoningEffort: "xhigh",
+		Stream:          true,
+		Status:          502,
+		ErrorCode:       "upstream_unavailable",
+		ErrorMessage:    "upstream request failed after attempt 2 with status 429",
+		DurationMS:      812,
 		Attempts: []domain.AttemptTrace{
 			{
 				Number: 1, ChannelID: "7", ChannelName: "relay", Model: "gpt-4o",
@@ -65,6 +66,9 @@ func TestRequestLogStoresAndReturnsRecords(t *testing.T) {
 	}
 	if stored.RequestID != "req-abc" || stored.KeyName != "内部服务" || stored.Model != "gpt-4o" {
 		t.Errorf("record = %+v, want the stored request identity", stored)
+	}
+	if stored.ReasoningEffort != record.ReasoningEffort {
+		t.Errorf("reasoning effort = %q, want %q", stored.ReasoningEffort, record.ReasoningEffort)
 	}
 	if !stored.Stream || stored.Status != 502 || stored.DurationMS != 812 {
 		t.Errorf("record = %+v, want the stored outcome", stored)
@@ -310,10 +314,9 @@ func TestRequestLogRecordsWhatMadeTheRequest(t *testing.T) {
 	}
 }
 
-// A request log created before probes were logged has no source column. The schema
-// pass adds it, and the records already in the table keep reading as client
-// requests rather than as an unreadable log.
-func TestRequestLogGainsTheSourceColumnOnAnOlderTable(t *testing.T) {
+// A request log created before source and reasoning effort were recorded gains
+// both columns without inventing effort values for its existing records.
+func TestRequestLogGainsMetadataColumnsOnAnOlderTable(t *testing.T) {
 	ctx := context.Background()
 	store := openTestStore(t)
 	legacy := `CREATE TABLE gateway_request_log (
@@ -345,8 +348,11 @@ func TestRequestLogGainsTheSourceColumnOnAnOlderTable(t *testing.T) {
 	if err := store.EnsureRequestLogSchema(ctx); err != nil {
 		t.Fatalf("EnsureRequestLogSchema() error = %v", err)
 	}
+	if err := store.EnsureRequestLogSchema(ctx); err != nil {
+		t.Fatalf("repeated EnsureRequestLogSchema() error = %v", err)
+	}
 	if err := store.AppendRequestRecord(ctx, domain.RequestRecord{
-		RequestID: "probe", At: time.Now().UTC(), Model: "gpt-4o", Status: 200, Source: domain.RequestSourceProbe,
+		RequestID: "probe", At: time.Now().UTC(), Model: "gpt-4o", Status: 200, Source: domain.RequestSourceProbe, ReasoningEffort: "max",
 	}, 0); err != nil {
 		t.Fatalf("AppendRequestRecord(probe) error = %v", err)
 	}
@@ -361,7 +367,40 @@ func TestRequestLogGainsTheSourceColumnOnAnOlderTable(t *testing.T) {
 	if records[0].Source != domain.RequestSourceProbe {
 		t.Errorf("probe source = %q, want %q", records[0].Source, domain.RequestSourceProbe)
 	}
+	if records[0].ReasoningEffort != "max" {
+		t.Errorf("new effort = %q, want max", records[0].ReasoningEffort)
+	}
 	if records[1].RequestID != "legacy" || records[1].Source != domain.RequestSourceProxy {
 		t.Errorf("legacy record = %+v, want a client request", records[1])
+	}
+	if records[1].ReasoningEffort != "" {
+		t.Errorf("legacy effort = %q, want an unspecified effort", records[1].ReasoningEffort)
+	}
+}
+
+func TestRequestLogPreservesReasoningEffortValues(t *testing.T) {
+	ctx := context.Background()
+	store := openTestStore(t)
+	if err := store.EnsureRequestLogSchema(ctx); err != nil {
+		t.Fatalf("EnsureRequestLogSchema() error = %v", err)
+	}
+	for _, effort := range []string{"", "none", "high", "max", "ultra", "future effort"} {
+		if err := store.AppendRequestRecord(ctx, domain.RequestRecord{
+			RequestID: effort, Model: "reasoning-model", ReasoningEffort: effort, Status: 200,
+		}, 0); err != nil {
+			t.Fatalf("AppendRequestRecord(%q) error = %v", effort, err)
+		}
+	}
+	records, err := store.ListRequestRecords(ctx, RequestLogFilter{})
+	if err != nil {
+		t.Fatalf("ListRequestRecords() error = %v", err)
+	}
+	if len(records) != 6 {
+		t.Fatalf("records = %d, want 6", len(records))
+	}
+	for _, record := range records {
+		if record.ReasoningEffort != record.RequestID {
+			t.Errorf("reasoning effort = %q, want the original value %q", record.ReasoningEffort, record.RequestID)
+		}
 	}
 }

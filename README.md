@@ -991,6 +991,15 @@ cannot be parsed, a proxy that cannot be resolved — is recorded on its line as
 with the reason it stopped there, so a failed request always says which upstream it was
 about instead of showing a blank where the line belongs.
 
+The `reasoning_effort` field records the level explicitly requested by the caller:
+Chat Completions reads `reasoning_effort`, Responses reads `reasoning.effort`, and
+Claude Messages reads `output_config.effort`. The console shows it in the 推理等级
+column, expanded details, and copied details. An omitted level or an older record
+returns an empty string and displays 未指定; model defaults and thinking token
+budgets are not inferred. This is the caller's setting before upstream body rules
+or protocol conversion, so it does not claim which level the upstream executed.
+The gateway adds the storage column automatically at startup and preserves old records.
+
 An upstream error the gateway relays unchanged — a 400 or a 5xx that reaches the client as
 itself — is recorded with its reason too, not only its status: `upstream_rejected` for a
 4xx and `upstream_error` for a 5xx, with the upstream's own words in the message and on the
@@ -1580,6 +1589,28 @@ eligible line, or returns `400 request_not_convertible` if none can express the 
 Signed thinking history is omitted when converting to an OpenAI conversation; Claude
 thinking output is exposed as `reasoning_content` to Chat Completions clients.
 Cache-read and cache-creation tokens are included in prompt usage accounting.
+
+### Reasoning effort and Ultra
+
+Chat Completions callers set `reasoning_effort`; Responses callers set
+`reasoning.effort`, for example `{"reasoning":{"effort":"xhigh"}}`. The gateway
+preserves the value on native OpenAI requests and translates it in both directions
+between those endpoints. It does not restrict effort names to a fixed list or
+downgrade them; the selected upstream model decides which values it accepts.
+OpenAI documents `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, and `max`, with
+support varying by model. An upstream body rule can explicitly replace the value.
+
+OpenAI describes **Ultra** in ChatGPT and Codex as splitting work among agents,
+rather than an API reasoning-effort value. Fluxgate forwards API requests and does
+not coordinate that agent work. A client that coordinates agents can send its
+individual API requests through the gateway. If a third-party upstream accepts
+the literal effort `ultra`, the gateway also preserves that string, but passing it
+through does not make an OpenAI model support it or enable Ultra orchestration.
+There is no automatic reasoning-setting mapping between OpenAI and Claude during
+cross-protocol conversion; native Claude thinking settings remain intact.
+
+References: [OpenAI reasoning guide](https://developers.openai.com/api/docs/guides/reasoning)
+and [Choosing a model in ChatGPT](https://help.openai.com/en/articles/20001354-choosing-a-model-in-chatgpt).
 
 ### Model names
 

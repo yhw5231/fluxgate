@@ -919,6 +919,7 @@ func (s *Server) handleProxy(endpoint proxyEndpoint) http.HandlerFunc {
 		}
 		_ = json.Unmarshal(body, &envelope)
 		record.Model = model
+		record.ReasoningEffort = requestReasoningEffort(r.URL.Path, body)
 		record.Stream = envelope.Stream
 		if model == "" {
 			refuse(http.StatusBadRequest, "missing_model", "request model is required", nil)

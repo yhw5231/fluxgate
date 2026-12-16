@@ -2966,10 +2966,11 @@
     els.requestsEmpty.hidden = true;
     setEmptyText(els.requestsEmpty, 'requests', emptyRequestsText());
 
-    var columns = ['时间', '结果', '模型', '线路', '尝试', '耗时', '说明', ''];
+    var columns = ['时间', '结果', '模型', '推理等级', '线路', '尝试', '耗时', '说明', ''];
     // 线路和尝试是排查故障时一起读的两列，各自的表头说明它记的是什么：路径只记
     // 真正发过请求的线路，尝试是发到上游的次数。
     var columnTitles = {
+      '推理等级': '客户端请求明确指定的推理等级；未指定或历史记录未保存时不推断模型默认值。',
       '线路': '这条请求实际走过的线路：只有真正发过请求的线路在这里，被熔断跳过的不计入。',
       '尝试': '发到上游的次数：同一条线路重试几次就算几次，所以可能多于线路一栏里的名字个数。'
     };
@@ -3011,6 +3012,7 @@
 
       cell(row, requestResultCell(record));
       cell(row, record.model ? element('span', 'mono', record.model) : element('span', 'cell-muted', '—'));
+      cell(row, requestReasoningCell(record));
       cell(row, requestLineSummary(record.attempts));
       cell(row, String(record.attempts ? record.attempts.length : 0), 'num');
       cell(row, formatMilliseconds(record.duration_ms), 'num');
@@ -4117,6 +4119,19 @@
     return node;
   }
 
+  function requestReasoningEffort(record) {
+    return typeof record.reasoning_effort === 'string' ? record.reasoning_effort.trim() : '';
+  }
+
+  /* Keep the requested spelling, including new levels, so the record says what
+   * the caller asked for rather than guessing a model default or an alias. */
+  function requestReasoningCell(record) {
+    var effort = requestReasoningEffort(record);
+    var node = element('span', effort ? 'mono request-reasoning' : 'cell-muted', effort || '未指定');
+    node.title = effort ? '客户端请求指定的推理等级：' + effort : '请求未指定推理等级，或这条历史记录未保存；模型默认值未知。';
+    return node;
+  }
+
   /* requestLineSummary is the failover path of a request, in the order it was
    * walked: the upstream it was first sent to, then every upstream it was retried
    * on after that. Keys are deliberately not part of it — which key carried an
@@ -4171,11 +4186,12 @@
     }
     if (record.client_ip) { facts.appendChild(detailFact('来源', record.client_ip)); }
     facts.appendChild(detailFact('接口', text(record.path)));
+    facts.appendChild(detailFact('推理等级', requestReasoningEffort(record) || '未指定'));
     if (record.stream) { facts.appendChild(detailFact('流式', '是')); }
     if (record.error_code) { facts.appendChild(detailFact('错误码', record.error_code)); }
     var copy = element('button', 'btn btn-ghost btn-small copy-button', '复制详情');
     copy.type = 'button';
-    copy.title = '把这条记录整段复制到剪贴板：ID、接口、错误、每次尝试和上游返回。';
+    copy.title = '把这条记录整段复制到剪贴板：ID、接口、推理等级、错误、每次尝试和上游返回。';
     copy.addEventListener('click', function () { copyRequestRecord(record); });
     facts.appendChild(copy);
     wrapper.appendChild(facts);
@@ -4195,6 +4211,7 @@
       lines.push('客户端密钥: ' + (record.key_name || ('#' + number(record.key_id))));
     }
     lines.push('接口: ' + text(record.path) + (record.model ? ' · ' + record.model : ''));
+    lines.push('推理等级: ' + (requestReasoningEffort(record) || '未指定'));
     lines.push('状态: ' + number(record.status) + ' · 耗时 ' + formatMilliseconds(record.duration_ms));
     if (record.error_code) { lines.push('错误码: ' + record.error_code); }
     if (record.error_message) { lines.push('错误: ' + record.error_message); }

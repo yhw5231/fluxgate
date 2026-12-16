@@ -207,6 +207,81 @@ func TestServedRequestIsRecorded(t *testing.T) {
 	}
 }
 
+// Exercise extraction, persistence, and the management response together. An
+// explicit "none" and an omitted effort must remain distinguishable.
+func TestRequestLogRecordsExplicitReasoningEffort(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"reasoning-test"}`))
+	}))
+	defer upstream.Close()
+
+	for _, test := range []struct {
+		name, path, fields, want string
+		stream                   bool
+	}{
+		{name: "chat", path: "/v1/chat/completions", fields: `,"reasoning_effort":"xhigh"`, want: "xhigh"},
+		{name: "responses", path: "/v1/responses", fields: `,"reasoning":{"effort":"max"}`, want: "max"},
+		{name: "compact", path: "/v1/responses/compact", fields: `,"reasoning":{"effort":"high"}`, want: "high"},
+		{name: "claude", path: "/v1/messages", fields: `,"output_config":{"effort":"high"}`, want: "high"},
+		{name: "explicit none", path: "/v1/responses", fields: `,"reasoning":{"effort":"none"}`, want: "none"},
+		{name: "unspecified", path: "/v1/chat/completions"},
+		{name: "third party level", path: "/v1/chat/completions", fields: `,"reasoning_effort":"ultra"`, want: "ultra"},
+		{name: "stream", path: "/v1/chat/completions", fields: `,"reasoning_effort":"high","stream":true`, want: "high", stream: true},
+		{name: "malformed effort", path: "/v1/chat/completions", fields: `,"reasoning_effort":17,"stream":true`, stream: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			server, _ := requestLogServer(t, allowTestAuthentication(), domain.Channel{
+				ID: "line", BaseURL: upstream.URL, Enabled: true,
+			})
+			request := httptest.NewRequest(http.MethodPost, test.path, strings.NewReader(`{"model":"gpt-4.1"`+test.fields+`}`))
+			request.Header.Set("Authorization", "Bearer test-key")
+			request.Header.Set("Content-Type", "application/json")
+			response := httptest.NewRecorder()
+			server.Handler().ServeHTTP(response, request)
+			if response.Code != http.StatusOK {
+				t.Fatalf("status = %d, body = %s", response.Code, response.Body.String())
+			}
+			logged := callManagement(server, http.MethodGet, "/management/requests", "management-secret", nil)
+			records, _ := logged.body["requests"].([]any)
+			if logged.status != http.StatusOK || len(records) != 1 {
+				t.Fatalf("request log = %+v, want one record", logged)
+			}
+			record := records[0].(map[string]any)
+			if effort, ok := record["reasoning_effort"].(string); !ok || effort != test.want {
+				t.Errorf("reasoning_effort = %v, want %q", record["reasoning_effort"], test.want)
+			}
+			if record["stream"] != test.stream {
+				t.Errorf("stream = %v, want %v", record["stream"], test.stream)
+			}
+		})
+	}
+}
+
+func TestRequestReasoningEffortUsesEndpointFields(t *testing.T) {
+	for _, test := range []struct {
+		name, path, body, want string
+	}{
+		{"chat ignores responses field", "/chat/completions", `{"reasoning":{"effort":"high"}}`, ""},
+		{"responses ignores chat field", "/responses", `{"reasoning_effort":"high"}`, ""},
+		{"claude ignores openai fields", "/v1/messages", `{"reasoning_effort":"high","reasoning":{"effort":"max"}}`, ""},
+		{"embeddings ignores effort", "/v1/embeddings", `{"reasoning_effort":"high"}`, ""},
+		{"missing nested effort", "/v1/responses", `{"reasoning":{"summary":"auto"}}`, ""},
+		{"null effort", "/v1/chat/completions", `{"reasoning_effort":null}`, ""},
+		{"non object reasoning", "/v1/responses", `{"reasoning":"high"}`, ""},
+		{"non string effort", "/v1/responses", `{"reasoning":{"effort":true}}`, ""},
+		{"invalid json", "/v1/chat/completions", `{"reasoning_effort":"high"`, ""},
+		{"preserve original value", "/v1/chat/completions", `{"reasoning_effort":"Future-Level"}`, "Future-Level"},
+		{"no token budget inference", "/v1/messages", `{"thinking":{"type":"enabled","budget_tokens":16384}}`, ""},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := requestReasoningEffort(test.path, []byte(test.body)); got != test.want {
+				t.Errorf("effort = %q, want %q", got, test.want)
+			}
+		})
+	}
+}
+
 // A request the gateway refuses itself is recorded as well: a model this key may
 // not use is exactly the failure an operator has to be able to look up.
 func TestRefusedRequestIsRecorded(t *testing.T) {
@@ -214,7 +289,7 @@ func TestRefusedRequestIsRecorded(t *testing.T) {
 		ID: "line-one", Name: "relay", BaseURL: "https://upstream.example", Enabled: true,
 	})
 
-	response := proxyRequest(server, `{"model":"denied-model","messages":[]}`)
+	response := proxyRequest(server, `{"model":"denied-model","messages":[],"reasoning_effort":"high"}`)
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusForbidden {
 		t.Fatalf("status = %d, want 403", response.StatusCode)
@@ -231,6 +306,9 @@ func TestRefusedRequestIsRecorded(t *testing.T) {
 	}
 	if record["model"] != "denied-model" {
 		t.Errorf("record model = %v, want the model that was refused", record["model"])
+	}
+	if record["reasoning_effort"] != "high" {
+		t.Errorf("refused request reasoning_effort = %v, want high", record["reasoning_effort"])
 	}
 }
 
