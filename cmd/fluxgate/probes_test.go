@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -20,13 +21,37 @@ func TestManualProbesCheckDisabledModelsWithTheirOwnCredentials(t *testing.T) {
 	}
 	received := make(chan request, 16)
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var body request
+		var body struct {
+			Model    string `json:"model"`
+			Messages []struct {
+				Content string `json:"content"`
+			} `json:"messages"`
+		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			t.Errorf("decode probe: %v", err)
 		}
-		body.Auth = r.Header.Get("Authorization")
-		received <- body
-		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"ok"}}]}`))
+		received <- request{Model: body.Model, Auth: r.Header.Get("Authorization")}
+		if len(body.Messages) == 0 {
+			t.Error("probe sent no question")
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		var a, b, answer int64
+		var operator string
+		if _, err := fmt.Sscanf(body.Messages[0].Content, "What is %d %s %d?", &a, &operator, &b); err != nil {
+			t.Errorf("read arithmetic probe: %v", err)
+		}
+		switch operator {
+		case "+":
+			answer = a + b
+		case "-":
+			answer = a - b
+		case "*":
+			answer = a * b
+		case "/":
+			answer = a / b
+		}
+		fmt.Fprintf(w, `{"choices":[{"message":{"content":"%d"}}]}`, answer)
 	}))
 	defer upstream.Close()
 	configuration := store.Configuration{Routes: []domain.Route{
@@ -117,6 +142,81 @@ func TestProbeLinesKeepsOneLinePerCredential(t *testing.T) {
 	if models["key-one"] != "gpt-4.1" || models["key-two"] != "gpt-4.1" {
 		t.Fatalf("models = %#v, want the first exact model of each credential", models)
 	}
+}
+
+func TestProbeLinesCarryUpstreamSettingsAndReload(t *testing.T) {
+	makeConfiguration := func(api, profile, header, serviceTier string) store.Configuration {
+		return store.Configuration{Routes: []domain.Route{{
+			ID: 1, ModelPattern: "gpt-4.1", Mode: domain.RouteModePattern, Enabled: true,
+			Channels: []domain.Channel{{
+				ID: "10", Name: "Configured upstream", SiteID: 1,
+				BaseURL: "https://api.example/v1", APIKey: "upstream-key", Enabled: true,
+				UpstreamAPI: api, ClientProfile: profile,
+				Transform: domain.TransformRules{
+					RemoveHeaders: []string{"X-Stale-Client"},
+					SetHeaders:    http.Header{"X-Probe-Setting": {header}},
+					DeleteJSON:    []string{"temperature"},
+					OverrideJSON:  map[string]any{"service_tier": serviceTier},
+				},
+			}},
+		}}}
+	}
+	assertLine := func(t *testing.T, lines []probe.Line, wantAPI, wantProfile, wantHeader, wantTier string) {
+		t.Helper()
+		if len(lines) != 1 {
+			t.Fatalf("lines = %#v, want one configured line", lines)
+		}
+		line := lines[0]
+		if line.UpstreamAPI != wantAPI || line.ClientProfile != wantProfile {
+			t.Fatalf("line protocol/profile = %q/%q, want %q/%q", line.UpstreamAPI, line.ClientProfile, wantAPI, wantProfile)
+		}
+		if got := line.Transform.SetHeaders.Get("X-Probe-Setting"); got != wantHeader {
+			t.Fatalf("line custom header = %q, want %q", got, wantHeader)
+		}
+		if !reflect.DeepEqual(line.Transform.RemoveHeaders, []string{"X-Stale-Client"}) || !reflect.DeepEqual(line.Transform.DeleteJSON, []string{"temperature"}) || line.Transform.OverrideJSON["service_tier"] != wantTier {
+			t.Fatalf("line transform = %#v, want configured header/body removals and service_tier %q", line.Transform, wantTier)
+		}
+	}
+
+	source := &lineSource{}
+	source.Set(makeConfiguration("responses", "codex", "first", "flex"))
+	for _, test := range []struct {
+		name  string
+		lines func() []probe.Line
+	}{{"automatic", source.Lines}, {"manual", source.ManualLines}} {
+		t.Run(test.name+" initial configuration", func(t *testing.T) {
+			assertLine(t, test.lines(), "responses", "codex", "first", "flex")
+		})
+	}
+
+	// A live configuration replacement must feed future automatic and manual
+	// probes; the line source must not keep the startup snapshot.
+	source.Set(makeConfiguration("claude", "claude-code", "updated", "priority"))
+	for _, test := range []struct {
+		name  string
+		lines func() []probe.Line
+	}{{"automatic", source.Lines}, {"manual", source.ManualLines}} {
+		t.Run(test.name+" updated configuration", func(t *testing.T) {
+			assertLine(t, test.lines(), "claude", "claude-code", "updated", "priority")
+		})
+	}
+
+	// An empty protocol means follow the probe request, even when a client
+	// profile is set. Carry that choice intact instead of inferring an API.
+	source.Set(makeConfiguration("", "codex", "follow", "default"))
+	assertLine(t, source.Lines(), "", "codex", "follow", "default")
+	assertLine(t, source.ManualLines(), "", "codex", "follow", "default")
+
+	// Manual checks also need the saved request settings before an operator
+	// enables a route or channel.
+	disabled := makeConfiguration("chat_completions", "claude-code", "disabled", "auto")
+	disabled.Routes[0].Enabled = false
+	disabled.Routes[0].Channels[0].Enabled = false
+	source.Set(disabled)
+	if lines := source.Lines(); len(lines) != 0 {
+		t.Fatalf("automatic lines = %#v, want none for the disabled configuration", lines)
+	}
+	assertLine(t, source.ManualLines(), "chat_completions", "claude-code", "disabled", "auto")
 }
 
 // A line whose routes only name a pattern has no model name to send, so it is not

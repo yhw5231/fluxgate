@@ -1,5 +1,5 @@
 // Package probe verifies that an upstream credential still works, by using it
-// the way a client would: it sends one small chat completion and checks the
+// the way a client would: it sends one small conversation request and checks the
 // answer.
 //
 // A key can fail without the gateway noticing. A quota expires, an account is
@@ -8,9 +8,8 @@
 // something an operator can see before their users do: a short arithmetic
 // question — two multi-digit operands and one of + - * / — is cheap, any working
 // model can answer it, and checking the result tells "the account is reachable"
-// apart from "the account is working". The request carries nothing but the model
-// and the question, so a parameter the gateway picked is never what an upstream
-// rejects.
+// apart from "the account is working". Requests use the line's protocol and
+// configured client fingerprint, with only the fields that protocol needs.
 //
 // The probe is deliberately observational. It records what it found and never
 // changes the circuits: a line that is cooling down is cooled because a real
@@ -29,8 +28,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"regexp"
-	"strconv"
 	"strings"
 	"time"
 
@@ -159,12 +156,12 @@ func maxReadBodyBytes(configured int64) int64 {
 }
 
 // Probe asks one line one arithmetic question and classifies the answer.
-func (p *Prober) Probe(ctx context.Context, line Line, kind Kind) Result {
+func (p *Prober) Probe(ctx context.Context, line Line, kind Kind) (result Result) {
 	now := p.Now
 	if now == nil {
 		now = time.Now
 	}
-	result := Result{
+	result = Result{
 		At:          now().UTC(),
 		Kind:        kind,
 		ChannelID:   line.ChannelID,
@@ -172,13 +169,13 @@ func (p *Prober) Probe(ctx context.Context, line Line, kind Kind) Result {
 		Model:       line.Model,
 	}
 	started := now()
-
-	asked, target, request, err := p.question(line)
-	if err != nil {
-		result.Reason = ReasonBadStatus
-		result.Detail = err.Error()
-		return result
-	}
+	var attempts []string
+	defer func() {
+		result.LatencyMS = now().Sub(started).Milliseconds()
+		if !result.OK && len(attempts) > 0 {
+			result.Detail += " (probe: " + strings.Join(attempts, "; ") + ")"
+		}
+	}()
 
 	timeout := p.Timeout
 	if timeout <= 0 {
@@ -188,8 +185,32 @@ func (p *Prober) Probe(ctx context.Context, line Line, kind Kind) Result {
 	// too: an upstream that trickles bytes would otherwise hold the slot open.
 	requestContext, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
+	asked := newQuestion()
+	api := probeAPI(line)
+	target, request, err := p.questionForAPI(line, asked, api)
+	if err != nil {
+		result.Reason = ReasonBadStatus
+		result.Detail = err.Error()
+		return result
+	}
 	request = request.WithContext(requestContext)
-
+	var payload struct {
+		Stream bool `json:"stream"`
+	}
+	if request.GetBody != nil {
+		copy, _ := request.GetBody()
+		if copy != nil {
+			_ = json.NewDecoder(copy).Decode(&payload)
+			_ = copy.Close()
+		}
+	}
+	profile := clientprofile.Normalize(line.ClientProfile)
+	if profile == "" {
+		profile = "none"
+	} else if preset, ok := clientprofile.Lookup(profile); ok && preset.Confidence == clientprofile.ConfidencePassthrough {
+		profile += "/passthrough"
+	}
+	attempt := fmt.Sprintf("POST %s://%s%s, api=%s, client=%s, stream=%t", target.Scheme, target.Host, target.EscapedPath(), api, profile, payload.Stream)
 	client, err := p.client(line, target)
 	if err != nil {
 		result.Reason = ReasonInvalidProxy
@@ -198,26 +219,37 @@ func (p *Prober) Probe(ctx context.Context, line Line, kind Kind) Result {
 	}
 
 	response, err := client.Do(request)
-	result.LatencyMS = now().Sub(started).Milliseconds()
 	if err != nil {
+		attempts = append(attempts, attempt)
 		result.Reason = ReasonUnreachable
-		result.Detail = err.Error()
+		result.Detail = safeTransportDetail(err, target)
 		return result
 	}
-	defer response.Body.Close()
 	result.Status = response.StatusCode
-	body, _ := io.ReadAll(io.LimitReader(response.Body, maxReadBodyBytes(p.MaxBodyBytes)))
-
+	attempts = append(attempts, fmt.Sprintf("%s -> HTTP %d", attempt, response.StatusCode))
+	limit := maxReadBodyBytes(p.MaxBodyBytes)
+	body, readErr := io.ReadAll(io.LimitReader(response.Body, limit+1))
+	_ = response.Body.Close()
+	if readErr != nil {
+		result.Reason = ReasonUnreachable
+		result.Detail = fmt.Sprintf("read the upstream response (HTTP %d): %v", response.StatusCode, readErr)
+		return result
+	}
+	if int64(len(body)) > limit {
+		result.Reason = ReasonUpstreamError
+		result.Detail = fmt.Sprintf("the upstream response exceeds the probe limit of %d bytes", limit)
+		return result
+	}
 	switch {
 	case response.StatusCode >= 200 && response.StatusCode < 300:
 		p.verify(&result, body, asked.Answer())
 		return result
 	case response.StatusCode == http.StatusUnauthorized || response.StatusCode == http.StatusForbidden:
 		result.Reason = ReasonAuthRejected
-		result.Detail = fmt.Sprintf("the upstream rejected the credential (HTTP %d)", response.StatusCode)
+		result.Detail = fmt.Sprintf("the upstream rejected the credential (HTTP %d): %s", response.StatusCode, snippet(body))
 	case response.StatusCode == http.StatusTooManyRequests:
 		result.Reason = ReasonRateLimited
-		result.Detail = "the upstream rate limited the probe"
+		result.Detail = "the upstream rate limited the probe: " + snippet(body)
 		if retry := strings.TrimSpace(response.Header.Get("Retry-After")); retry != "" {
 			result.Detail += " (Retry-After " + retry + ")"
 		}
@@ -231,11 +263,42 @@ func (p *Prober) Probe(ctx context.Context, line Line, kind Kind) Result {
 	return result
 }
 
-// verify checks the answer of a served probe. A reply that carries no readable
-// answer is left alone — the account answered a real request, which is what the
-// probe is for — while a reply that states a number and states the wrong one is
-// reported, because that is an account that is reachable but not working.
+// safeTransportDetail keeps the useful transport error while removing any
+// query-string or URL user information from the configured upstream address.
+func safeTransportDetail(err error, target *url.URL) string {
+	if err == nil || target == nil {
+		return "the upstream request failed"
+	}
+	sanitize := func(address *url.URL) string {
+		safe := *address
+		safe.User = nil
+		safe.RawQuery = ""
+		safe.ForceQuery = false
+		safe.Fragment = ""
+		return safe.String()
+	}
+	detail := err.Error()
+	var requestErr *url.Error
+	if errors.As(err, &requestErr) && requestErr.URL != "" {
+		safe := sanitize(target)
+		if failedURL, parseErr := url.Parse(requestErr.URL); parseErr == nil {
+			safe = sanitize(failedURL)
+		}
+		detail = strings.ReplaceAll(detail, requestErr.URL, safe)
+	}
+	for _, address := range []string{target.String(), target.Redacted()} {
+		detail = strings.ReplaceAll(detail, address, sanitize(target))
+	}
+	return detail
+}
+
+// verify checks the assistant's completed answer, including streamed responses.
 func (p *Prober) verify(result *Result, body []byte, want int64) {
+	if _, _, err := readAnswer(body); err != nil {
+		result.Reason = ReasonUpstreamError
+		result.Detail = err.Error()
+		return
+	}
 	detail, matched := matchAnswer(body, want)
 	if !matched {
 		result.Reason = ReasonWrongAnswer
@@ -246,44 +309,30 @@ func (p *Prober) verify(result *Result, body []byte, want int64) {
 	result.Reason = ReasonOK
 }
 
-// matchAnswer reports whether a served reply states the result the question asked
-// for, returning what to tell an operator when it does not. A reply with no
-// readable number at all is treated as matched: the account answered a real
-// request, and inventing a failure out of an answer that carries no number would
-// be worse than saying nothing.
-func matchAnswer(body []byte, want int64) (string, bool) {
-	answer, found := extractAnswer(body)
-	if !found {
-		return "", true
-	}
-	numbers := numbersIn(answer)
-	if len(numbers) == 0 {
-		return "", true
-	}
-	for _, number := range numbers {
-		if number == want {
-			return "", true
-		}
-	}
-	return fmt.Sprintf("the answer %q does not contain %d", truncate(answer, 128), want), false
-}
-
 // question builds the probe request for one line. It returns the question that
 // was asked together with the request, because the answer is checked against the
 // arithmetic the request carried.
 func (p *Prober) question(line Line) (question, *url.URL, *http.Request, error) {
+	asked := newQuestion()
+	target, request, err := p.questionForAPI(line, asked, probeAPI(line))
+	return asked, target, request, err
+}
+
+func (p *Prober) questionForAPI(line Line, asked question, api string) (*url.URL, *http.Request, error) {
 	if strings.TrimSpace(line.APIKey) == "" {
-		return question{}, nil, nil, errors.New("the line carries no credential")
+		return nil, nil, errors.New("the line carries no credential")
 	}
 	if strings.TrimSpace(line.Model) == "" {
-		return question{}, nil, nil, errors.New("the line names no model to ask about")
+		return nil, nil, errors.New("the line names no model to ask about")
 	}
 	base, err := url.Parse(strings.TrimRight(strings.TrimSpace(line.BaseURL), "/"))
 	if err != nil {
-		return question{}, nil, nil, fmt.Errorf("parse the upstream address: %w", err)
+		return nil, nil, fmt.Errorf("parse the upstream address: %w", err)
+	}
+	if (base.Scheme != "http" && base.Scheme != "https") || base.Host == "" {
+		return nil, nil, errors.New("the upstream address must be an absolute HTTP or HTTPS URL")
 	}
 	target := *base
-	asked := newQuestion()
 
 	// The probe asks with the smallest body a chat completion can carry: the model,
 	// the question, and nothing streamed. An output bound and a temperature are
@@ -299,22 +348,30 @@ func (p *Prober) question(line Line) (question, *url.URL, *http.Request, error) 
 		"stream":   false,
 	})
 	if err != nil {
-		return question{}, nil, nil, fmt.Errorf("encode the probe request: %w", err)
+		return nil, nil, fmt.Errorf("encode the probe request: %w", err)
 	}
 	// The question is written as a chat completion and translated when the line
 	// speaks Responses or Claude, so the probe asks exactly the shape a real request
 	// on that line would.
-	api := protocol.APIChatCompletions
-	if upstreamAPI := protocol.NormalizeAPI(line.UpstreamAPI); upstreamAPI != "" && upstreamAPI != api {
+	if api != protocol.APIChatCompletions {
 		converted, convertErr := protocol.ConvertRequest(protocol.Conversion{
 			From: protocol.APIChatCompletions,
-			To:   upstreamAPI,
+			To:   api,
 		}, body)
 		if convertErr != nil {
-			return question{}, nil, nil, fmt.Errorf("encode the probe request: %w", convertErr)
+			return nil, nil, fmt.Errorf("encode the probe request: %w", convertErr)
 		}
 		body = converted
-		api = upstreamAPI
+	}
+	if api == protocol.APIResponses {
+		// Responses-only agent backends can require streaming and prohibit stored
+		// responses. These settings also work with ordinary Responses servers.
+		body, err = transform.ApplyJSON(body, line.Model, domain.TransformRules{
+			OverrideJSON: map[string]any{"stream": true, "store": false},
+		})
+		if err != nil {
+			return nil, nil, fmt.Errorf("encode the Responses probe: %w", err)
+		}
 	}
 	// A channel that rewrites its request body needs those rules applied to the
 	// probe too. They are what a line's own upstream requires — a parameter it only
@@ -323,14 +380,15 @@ func (p *Prober) question(line Line) (question, *url.URL, *http.Request, error) 
 	if needsBodyRules(line.Transform) {
 		rewritten, rewriteErr := transform.ApplyJSON(body, line.Model, line.Transform)
 		if rewriteErr != nil {
-			return question{}, nil, nil, fmt.Errorf("apply the line's body rules to the probe: %w", rewriteErr)
+			return nil, nil, fmt.Errorf("apply the line's body rules to the probe: %w", rewriteErr)
 		}
 		body = rewritten
 	}
 	target.Path = probeTargetPath(base, api)
+	target.RawPath = ""
 	request, err := http.NewRequest(http.MethodPost, target.String(), bytes.NewReader(body))
 	if err != nil {
-		return question{}, nil, nil, fmt.Errorf("build the probe request: %w", err)
+		return nil, nil, fmt.Errorf("build the probe request: %w", err)
 	}
 	// The probe presents exactly what a dispatched request presents: the client
 	// fingerprint, the upstream's own configured headers, and its credential.
@@ -342,7 +400,7 @@ func (p *Prober) question(line Line) (question, *url.URL, *http.Request, error) 
 		"application/json",
 	)
 	transform.ApplyProtocolHeaders(request.Header, api, line.APIKey)
-	return asked, &target, request, nil
+	return &target, request, nil
 }
 
 // probeTargetPath is the path a probe is sent to, joined the way the proxy joins
@@ -394,110 +452,6 @@ func outboundValue(line Line) string {
 		return "system"
 	}
 	return "direct"
-}
-
-var numberPattern = regexp.MustCompile(`-?\d+`)
-
-// extractAnswer reads the assistant's reply out of an upstream body: the chat
-// shape first, then the Responses API's shape, and finally the whole body when it
-// is not JSON at all — some providers answer a plain question with plain text.
-func extractAnswer(body []byte) (string, bool) {
-	trimmed := bytes.TrimSpace(body)
-	if len(trimmed) == 0 {
-		return "", false
-	}
-	var raw json.RawMessage
-	if json.Unmarshal(trimmed, &raw) != nil {
-		return string(trimmed), true
-	}
-	if len(raw) > 0 && raw[0] == '"' {
-		var scalar string
-		if json.Unmarshal(raw, &scalar) == nil && strings.TrimSpace(scalar) != "" {
-			return scalar, true
-		}
-	}
-	if answer, ok := answerInJSON(raw); ok {
-		return answer, true
-	}
-	// A gateway may wrap the OpenAI shape in a data envelope.
-	var envelope struct {
-		Data json.RawMessage `json:"data"`
-	}
-	if json.Unmarshal(raw, &envelope) == nil && len(envelope.Data) > 0 {
-		if answer, ok := answerInJSON(envelope.Data); ok {
-			return answer, true
-		}
-	}
-	return "", false
-}
-
-// answerInJSON reads the reply text from Chat, Responses, or Claude Messages.
-func answerInJSON(raw []byte) (string, bool) {
-	var chat struct {
-		Choices []struct {
-			Message struct {
-				Content string `json:"content"`
-			} `json:"message"`
-		} `json:"choices"`
-	}
-	if err := json.Unmarshal(raw, &chat); err == nil && len(chat.Choices) > 0 {
-		if content := strings.TrimSpace(chat.Choices[0].Message.Content); content != "" {
-			return content, true
-		}
-	}
-	var responses struct {
-		OutputText string `json:"output_text"`
-		Output     []struct {
-			Content []struct {
-				Text string `json:"text"`
-			} `json:"content"`
-		} `json:"output"`
-	}
-	if err := json.Unmarshal(raw, &responses); err == nil {
-		if text := strings.TrimSpace(responses.OutputText); text != "" {
-			return text, true
-		}
-		for _, output := range responses.Output {
-			for _, content := range output.Content {
-				if text := strings.TrimSpace(content.Text); text != "" {
-					return text, true
-				}
-			}
-		}
-	}
-	var claude struct {
-		Content []struct {
-			Type string `json:"type"`
-			Text string `json:"text"`
-		} `json:"content"`
-	}
-	if json.Unmarshal(raw, &claude) == nil {
-		var text strings.Builder
-		for _, block := range claude.Content {
-			if block.Type == "text" {
-				text.WriteString(block.Text)
-			}
-		}
-		if answer := strings.TrimSpace(text.String()); answer != "" {
-			return answer, true
-		}
-	}
-	return "", false
-}
-
-// numbersIn lists every whole number in a reply, tolerating thousands separators
-// and the prose a model puts around an answer. A number too long to parse is
-// ignored rather than guessed at.
-func numbersIn(text string) []int64 {
-	cleaned := strings.NewReplacer(",", "", "，", "").Replace(text)
-	matches := numberPattern.FindAllString(cleaned, -1)
-	numbers := make([]int64, 0, len(matches))
-	for _, match := range matches {
-		if number, err := strconv.ParseInt(match, 10, 64); err == nil {
-			numbers = append(numbers, number)
-		}
-	}
-	return numbers
 }
 
 // snippet renders the beginning of an upstream body as one line a record can

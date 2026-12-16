@@ -48,6 +48,15 @@ func questionAnswer(prompt string) (int64, bool) {
 	return 0, false
 }
 
+func mustQuestionAnswer(t *testing.T, body []byte) int64 {
+	t.Helper()
+	answer, ok := questionAnswer(promptOfBody(body))
+	if !ok {
+		t.Errorf("probe has no arithmetic question: %s", body)
+	}
+	return answer
+}
+
 // promptOfBody reads the question out of a probe request, whichever protocol shape
 // it was written in.
 func promptOfBody(raw []byte) string {
@@ -251,7 +260,7 @@ func TestProbeSendsTheSmallestRequestBody(t *testing.T) {
 		raw = body
 		mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(chatAnswer("done")))
+		_, _ = w.Write([]byte(chatAnswer(fmt.Sprint(mustQuestionAnswer(t, body)))))
 	}))
 	defer server.Close()
 
@@ -286,7 +295,7 @@ func TestProbeCarriesTheLinesBodyRules(t *testing.T) {
 		raw = body
 		mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(chatAnswer("done")))
+		_, _ = w.Write([]byte(chatAnswer(fmt.Sprint(mustQuestionAnswer(t, body)))))
 	}))
 	defer server.Close()
 
@@ -369,6 +378,7 @@ func TestProbePresentsTheFingerprintAndCredential(t *testing.T) {
 
 	line := lineFor(server)
 	line.ClientProfile = "claude-code"
+	line.UpstreamAPI = "chat_completions"
 	(&Prober{Client: server.Client()}).Probe(context.Background(), line, KindManual)
 
 	if len(seen) != 1 {
@@ -386,7 +396,7 @@ func TestProbePresentsTheFingerprintAndCredential(t *testing.T) {
 	}
 }
 
-func TestProbeLeavesAnUnverifiableAnswerAlone(t *testing.T) {
+func TestProbeRejectsAnUnverifiableAnswer(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		// A served request whose reply carries no text at all (a tool call, say).
@@ -395,8 +405,8 @@ func TestProbeLeavesAnUnverifiableAnswerAlone(t *testing.T) {
 	defer server.Close()
 
 	result := (&Prober{Client: server.Client()}).Probe(context.Background(), lineFor(server), KindManual)
-	if !result.OK || result.Reason != ReasonOK {
-		t.Fatalf("result = %#v, want a served request treated as healthy", result)
+	if result.OK {
+		t.Fatalf("result = %#v, want a missing answer reported", result)
 	}
 }
 

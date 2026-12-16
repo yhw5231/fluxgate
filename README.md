@@ -1136,7 +1136,7 @@ suspended, a subscription lapses. Until the next request hits that line, nothing
 tells the gateway — which is exactly too late for the caller. The account probe
 answers the question on its own schedule, by using the line the way a client would.
 
-A probe sends one small chat completion through the same credential, client
+A probe sends one small conversation request through the same credential, client
 fingerprint, configured headers, body rules, proxy and timeout the gateway itself
 would use, and asks a random multi-digit arithmetic question: two operands and one
 of `+ - * /`, with a division that comes out exact. The answer is classified rather
@@ -1147,21 +1147,30 @@ than trusted:
 - **答对** — the reply contains the result, which is what says the account is working
   and not merely billing.
 
-The request carries only the model, the question and `stream: false`. An output
-bound and a temperature are deliberately left out: newer models reject `max_tokens`
-in favour of `max_completion_tokens`, and some accept no temperature but their own,
-so naming them would get the probe a 400 about the gateway's own request and report
-a working account as broken. A channel that needs its own body shape says so in its
-transform rules, and those rules are applied to the probe exactly as dispatch
-applies them.
+Probes use the upstream's configured API and client profile independently. They
+never infer an API from the client profile or switch protocols after a failure.
+When the API is unset (follow downstream without conversion), the probe's own
+Chat Completions request is used. Client profiles apply their configured header
+behavior: pass-through profiles have no incoming client headers to preserve on a
+gateway-generated probe.
+
+Chat probes carry the model, question and `stream: false`; Responses probes use
+`stream: true` and `store: false`, and Messages probes include the required token
+budget. Optional sampling and output-limit parameters are left out of Chat and
+Responses requests to avoid rejecting a working model over parameter support. The
+line's body rules are applied after these defaults, as they are for dispatch.
 
 The model it asks about is the one a real request would carry: the channel's own
 spelling when it names one, else the route's mapping target. A route that exposes an
 alias is therefore not probed with a name its upstream has never heard of.
 
-A served probe whose reply carries no readable text (a tool call, for instance) is
-left alone rather than reported: the account answered, and inventing a failure from
-a reply that has no answer would be worse than saying nothing.
+The checker reads assistant text from Chat, Responses and Messages JSON or SSE.
+Stream deltas are assembled before checking the number; event IDs, usage and
+reasoning do not count as an answer. Empty replies, error objects, interrupted
+streams and unreadable or oversized bodies fail explicitly. Failure details include
+the actual upstream URL without query or user information, selected API, client
+profile, stream flag and HTTP status so a gateway management path cannot be mistaken
+for the upstream endpoint.
 
 Three things trigger a probe:
 

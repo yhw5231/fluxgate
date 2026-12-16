@@ -408,7 +408,9 @@ func TestDisablingAutomaticProbesLeavesRunningManualChecksAlone(t *testing.T) {
 		started <- request.Context()
 		select {
 		case <-release:
-			return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(chatAnswer("Ready")))}, nil
+			body, _ := io.ReadAll(request.Body)
+			answer, _ := questionAnswer(promptOfBody(body))
+			return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(chatAnswer(itoa(answer))))}, nil
 		case <-request.Context().Done():
 			return nil, request.Context().Err()
 		}
