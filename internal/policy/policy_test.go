@@ -8,6 +8,30 @@ import (
 	"github.com/yhw5231/fluxgate/internal/breaker"
 )
 
+func TestDailyUsageIgnoresTheFormerRecordLimit(t *testing.T) {
+	const obsolete = "gateway.usage.keep"
+	for _, value := range []string{"250", "obsolete-value"} {
+		applied, warnings := FromSettings(map[string]string{
+			obsolete:        value,
+			KeyUsageEnabled: "false",
+		}, Default())
+		if len(warnings) != 0 || applied.Usage.Enabled {
+			t.Fatalf("FromSettings(keep=%q) = %#v, %v; want disabled accounting without warnings", value, applied.Usage, warnings)
+		}
+	}
+	for _, field := range Fields() {
+		if field.Key == obsolete {
+			t.Fatal("the obsolete request limit is still editable")
+		}
+	}
+	if _, exposed := Default().Values()[obsolete]; exposed {
+		t.Fatal("effective policy still exposes the obsolete request limit")
+	}
+	if _, _, err := Apply(Default(), obsolete, float64(100)); err == nil {
+		t.Fatal("new writes must not create an obsolete usage request limit")
+	}
+}
+
 // A console write overrides one value and leaves everything else at the process
 // default, and clearing it puts the default back.
 func TestApplyOverridesOneValueAndClearingRestoresTheDefault(t *testing.T) {

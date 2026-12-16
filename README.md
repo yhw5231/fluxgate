@@ -8,8 +8,8 @@ gateway's own architecture and console rather than beside it:
 
 - **Client profiles** — the gateway's own build identity, 23 header presets and
   five pass-through profiles, with manual or daily release checks for 28 channels.
-- **Usage accounting** — what each served request cost in prompt and completion
-  tokens, summed by model, upstream, and client key.
+- **Usage accounting** — upstream-reported prompt and completion tokens accumulated
+  by calendar day and channel, with daily and overall totals.
 - **Account health probes** — a small arithmetic question sent through a line's own
   credential, on a startup sweep, after an idle interval, and when a line comes back
   from a cooldown.
@@ -1052,48 +1052,56 @@ The record is on by default and keeps the newest 1000 requests; see
 `FLUXGATE_REQUEST_LOG_ENABLED` and `FLUXGATE_REQUEST_LOG_KEEP`, or the 请求记录 section
 of 设置 → 运行策略 in the console.
 
-### Usage records
+### Daily usage statistics
 
-A request record says what happened to a request; it does not say what the request
-cost. The upstream states that in its answer — `prompt_tokens` and `completion_tokens`
-in a JSON body, or the same object in the final event of a streamed answer — and the
-gateway is the only party that ever sees it. Every served request therefore leaves a
-usage record: the time, the path, the model, the client key by name, the line that
-answered, the status, the duration, and the token counts.
+The gateway reads `prompt_tokens` and `completion_tokens` from the upstream answer,
+including the final usage event of a streamed answer. It immediately adds those
+counts to one persistent row for that calendar day and channel. Each row holds
+request, success, failure, measured-request, input-token and output-token counters;
+the day's total is the sum of its channels. No per-request usage details, model
+names, client keys, addresses or response bodies are retained in this table.
+Storage therefore grows with days and channels rather than request volume.
+Keep the server timezone stable: existing calendar-day buckets retain the dates
+assigned when they were written.
 
 The counts are the upstream's own. A provider that answers without a usage object
 leaves a request counted but uncosted, and the answer says how many requests were
 measured (`reported`), so the difference from `requests` is unknown cost rather than
-zero. Nothing is estimated. A streamed answer is counted from its final event, which
-is where a provider states the usage; an answer cut off before that event leaves a
-record without counts, which is the honest result — the request happened, its cost was
-never stated.
+zero. Nothing is estimated. An answer cut off before its usage event still increments
+the request counter, but its unstated token cost stays unknown.
 
 `GET /management/usage` accepts:
 
 | Query | Meaning |
 | --- | --- |
-| `window` | `today` (the operator's local calendar day), `24h`, `7d` (the default), `30d`, or `all`. |
-| `model` | Only one model, compared without case. |
-| `key_id` | Only one client key's requests. |
+| `window` | `today`, `yesterday`, `7d` (the default), `30d`, or `all`, using the server's local calendar days. The 7- and 30-day windows include today. |
 | `channel` | Only one upstream, matched by its name or by its line id. |
 
-The answer carries the totals over the window (`requests`, `succeeded`, `failed`,
-`prompt_tokens`, `completion_tokens`, `total_tokens`, `reported`), the same numbers
-grouped by model, by upstream, and by client key, and a `retention` block saying
-whether the log is kept, how many records it holds, and how far back it reaches — so a
-view can say what its numbers cover instead of implying they are complete. The console
-shows it under 用量, with the same window selector; changing the window re-reads the
-totals rather than filtering a list the page already holds.
+The answer carries window totals (`requests`, `succeeded`, `failed`, `prompt_tokens`,
+`completion_tokens`, `total_tokens`, `reported`), channel totals in `channels`, and
+each day's totals and channels in `daily`. Its `retention` block reports whether
+accumulation is enabled, the counted requests (`count`), calendar days (`days`),
+aggregate rows (`rows`), and first/last request times. The legacy `keep` field is
+always zero because aggregates are not pruned by request count. The console
+shows the same daily and channel summaries under 用量.
 
-`DELETE /management/usage` empties the log, which is how an operator starts a fresh
-measurement after a change. It removes the accounting only: the request records that
-explain what happened, and the circuits that decide where requests go, stay where they
-are.
+The old `24h` window is accepted as an alias for `today`; rolling-hour precision
+cannot be recovered from daily counters. Model and client-key filters are no
+longer supported and return a validation error.
 
-The usage log is on by default and keeps the newest 100000 records; see
-`FLUXGATE_USAGE_LOG_ENABLED` and `FLUXGATE_USAGE_LOG_KEEP`, or the 用量统计 section of
-设置 → 运行策略 in the console.
+`DELETE /management/usage` clears all daily aggregates, returning the number of
+requests they represented. The request log and routing state have their own storage.
+
+Usage accounting is on by default. History remains until explicitly cleared and
+stays readable and clearable when accounting is disabled. Use
+`FLUXGATE_USAGE_LOG_ENABLED` or the 用量统计 section of 设置 → 运行策略 in the console.
+The obsolete `FLUXGATE_USAGE_LOG_KEEP` environment variable and
+`gateway.usage.keep` stored setting are ignored for upgrade compatibility.
+
+At startup, an older `gateway_usage_events` table is automatically aggregated
+into `gateway_usage_daily` and removed in the same transaction. Repeating startup
+does not count migrated data twice. Only the old rows still present can be
+migrated; records already removed by the former retention limit cannot be recovered.
 
 ### Traffic statistics
 
@@ -1759,19 +1767,19 @@ The log is a gateway-owned table (`gateway_request_log`), created at startup bes
 a write that fails is reported in the process log as `request_log_write_failed` — it never
 changes what the client was told.
 
-### Usage-log settings
+### Usage-accounting settings
 
-- `FLUXGATE_USAGE_LOG_ENABLED`: Whether the gateway records what each served request
-  cost in tokens, as the upstream reported it. Default: `true`. With it off, nothing new
-  is recorded; existing records stay readable and can be cleared from the console.
-- `FLUXGATE_USAGE_LOG_KEEP`: How many usage records the log holds. Default: `100000`.
-  The newest records are kept and the rest are dropped as new ones are written. It is
-  separate from the request log because the two answer different questions and are kept
-  for different lengths of time.
+- `FLUXGATE_USAGE_LOG_ENABLED`: Whether the gateway accumulates upstream-reported
+  tokens into daily channel counters. Default: `true`. With it off, no new usage
+  is counted; existing summaries stay readable and can be cleared from the console.
 
-The log is a gateway-owned table (`gateway_usage_events`), created at startup with
-indexes on its time, model, upstream, and client key. It is written once per served
-request, after the answer has been relayed, and is read by `GET /management/usage`; a
+There is no request-count retention setting for usage. Older deployments may
+leave `FLUXGATE_USAGE_LOG_KEEP` set; it is ignored.
+
+The gateway-owned `gateway_usage_daily` table stores one row per local calendar
+day and channel. After each served answer, an atomic database increment updates
+that row's counters, which survive restarts. There is no in-memory flush interval.
+`GET /management/usage` reads the aggregates; a
 write that fails is reported as `usage_write_failed` and never changes what the client
 was told. The counts travel from the upstream's answer through a tee that adds no
 buffering to the response: an answer larger than 2 MiB is not scanned, and its usage is
@@ -1833,8 +1841,7 @@ back; restoring a section's defaults does that for every value in it.
 | `gateway.breaker.cooldown_multiplier` | Growth factor applied per consecutive trip. |
 | `gateway.request_log.enabled` | Whether the gateway records the requests it serves. |
 | `gateway.request_log.keep` | How many records the log holds, newest kept. |
-| `gateway.usage.enabled` | Whether the gateway records what each answer cost in tokens. |
-| `gateway.usage.keep` | How many usage records the log holds, newest kept. |
+| `gateway.usage.enabled` | Whether the gateway accumulates upstream-reported tokens by calendar day and channel. |
 | `gateway.traffic_limit.monthly_inbound_bytes` | Monthly inbound byte limit; `0` disables it. |
 | `gateway.traffic_limit.monthly_outbound_bytes` | Monthly outbound byte limit; `0` disables it. |
 | `gateway.traffic_limit.monthly_total_bytes` | Monthly combined byte limit; `0` disables it. |

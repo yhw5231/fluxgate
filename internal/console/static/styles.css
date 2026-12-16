@@ -1606,17 +1606,17 @@ input[type="password"].field-input { font-family: var(--font-mono); }
 }
 
 /* ===== Usage view =====
- * 三张分组表并排：同一批记录按模型、上游、客户端密钥各给一次答案，窄屏时自动
- * 堆叠成一列。汇总卡片沿用概览的统计卡样式，只是放在面板内部，所以自己补内边距。 */
+ * 每天总量与周期渠道总量并排，每天的渠道明细占满一行；窄屏时自动堆叠。 */
 .toolbar-label { font-size: 12px; color: var(--text-muted); }
 .usage-stats { padding: 0 20px 16px; }
 .usage-groups {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 18px;
   padding: 0 20px 18px;
 }
 .usage-group { min-width: 0; }
+.usage-daily-channels { grid-column: 1 / -1; }
 .usage-group-title {
   margin: 0 0 8px;
   font-size: 12px;
@@ -1625,6 +1625,9 @@ input[type="password"].field-input { font-family: var(--font-mono); }
   color: var(--text-muted);
 }
 .usage-group .table-wrap { max-height: 340px; overflow: auto; }
+@media (max-width: 900px) {
+  .usage-groups { grid-template-columns: minmax(0, 1fr); }
+}
 #usage-window { flex: 0 0 auto; min-width: 140px; }
 #traffic-period, #traffic-date { flex: 0 0 auto; min-width: 140px; width: auto; }
 [data-traffic-table] { min-width: 1000px; }

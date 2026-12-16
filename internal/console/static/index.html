@@ -305,7 +305,7 @@
       </footer>
     </main>
 
-    <!-- ===== 用量：每个请求花了多少 token，按模型 / 上游 / 密钥分组 ===== -->
+    <!-- ===== 用量：按自然日和渠道累计 token ===== -->
     <main class="container" data-view-panel="usage" hidden>
       <section class="panel">
         <header class="panel-header">
@@ -318,12 +318,12 @@
             <span class="panel-note">每 10 秒自动刷新 &middot; <span data-next-refresh>&mdash;</span></span>
           </div>
         </header>
-        <p class="panel-help">这里统计的是上游在响应里自报的 token 用量：输入（prompt）与输出（completion）。数字由上游给出，网关只负责汇总，所以提供商不回 usage 时，那个请求会被计入「请求数」但不计入 token；<strong>「已计量」与总数的差就是这种请求</strong>。可以按模型、上游、客户端密钥分别看钱花在哪里，切换时间范围不会影响已经记录的数据。</p>
+        <p class="panel-help">按服务进程时区的自然日、渠道累计上游自报的输入（prompt）与输出（completion）token，每天总量由各渠道相加得出。同一天、同一渠道只更新累计值，不保存逐条请求用量；历史汇总长期保留，可手动清空。上游不回 usage 时仍计入请求数，但 token 用量未知；<strong>「已计量」与总请求数的差就是这类请求</strong>。近 7 天和近 30 天均包含今天。</p>
         <div class="panel-toolbar">
           <label class="toolbar-label" for="usage-window">时间范围</label>
           <select id="usage-window" class="filter-input" aria-label="时间范围">
             <option value="today">今日</option>
-            <option value="24h">最近 24 小时</option>
+            <option value="yesterday">昨日</option>
             <option value="7d" selected>最近 7 天</option>
             <option value="30d">最近 30 天</option>
             <option value="all">全部</option>
@@ -363,28 +363,28 @@
         </div>
         <div class="usage-groups">
           <section class="usage-group">
-            <h3 class="usage-group-title">按模型</h3>
+            <h3 class="usage-group-title">每天总量</h3>
             <div class="table-wrap">
-              <table class="data-table" data-usage-table="models">
-                <thead><tr><th>模型</th><th class="num">请求</th><th class="num">输入</th><th class="num">输出</th><th class="num">合计</th></tr></thead>
+              <table class="data-table" data-usage-table="daily">
+                <thead><tr><th>日期</th><th class="num">请求</th><th class="num">输入</th><th class="num">输出</th><th class="num">合计</th></tr></thead>
                 <tbody></tbody>
               </table>
             </div>
           </section>
           <section class="usage-group">
-            <h3 class="usage-group-title">按上游</h3>
+            <h3 class="usage-group-title">所选周期各渠道总量</h3>
             <div class="table-wrap">
               <table class="data-table" data-usage-table="channels">
-                <thead><tr><th>上游</th><th class="num">请求</th><th class="num">输入</th><th class="num">输出</th><th class="num">合计</th></tr></thead>
+                <thead><tr><th>渠道</th><th class="num">请求</th><th class="num">输入</th><th class="num">输出</th><th class="num">合计</th></tr></thead>
                 <tbody></tbody>
               </table>
             </div>
           </section>
-          <section class="usage-group">
-            <h3 class="usage-group-title">按客户端密钥</h3>
+          <section class="usage-group usage-daily-channels">
+            <h3 class="usage-group-title">每天各渠道用量</h3>
             <div class="table-wrap">
-              <table class="data-table" data-usage-table="keys">
-                <thead><tr><th>密钥</th><th class="num">请求</th><th class="num">输入</th><th class="num">输出</th><th class="num">合计</th></tr></thead>
+              <table class="data-table" data-usage-table="daily-channels">
+                <thead><tr><th>日期</th><th>渠道</th><th class="num">请求</th><th class="num">输入</th><th class="num">输出</th><th class="num">合计</th></tr></thead>
                 <tbody></tbody>
               </table>
             </div>
@@ -392,7 +392,7 @@
         </div>
         <div class="empty-state" data-usage-empty hidden>
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
-          <p data-empty-text>这个时间范围还没有用量记录。经过网关的每个请求都会记在这里。</p>
+          <p data-empty-text>这个时间范围还没有用量汇总。开启统计后，用量会按天、按渠道累计。</p>
         </div>
       </section>
     </main>

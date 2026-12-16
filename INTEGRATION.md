@@ -29,7 +29,7 @@
 | `Pool`（代理池） | 新增 `proxy_pools` 资源 | key/线路只引用池，连接信息集中管理 |
 | `gateway.json` | SQLite 表 | 配置写库，重启不丢、可事务化 |
 | `cooldowns.json` | `gateway_breaker_states` | Fluxgate 已实现熔断/冷却持久化 |
-| `usage.db` | 同库 `gateway_usage_events` | 用量与请求日志共用一条连接，减少多写者 |
+| `usage.db` | 同库 `gateway_usage_daily` | 每个自然日、渠道一行累计；用量与请求日志共用一条连接，减少多写者 |
 
 ## 3. 功能对照表
 
@@ -42,7 +42,7 @@
 | 请求日志（逐次尝试、上游原文） | 有（另一张表） | 有（单表 + 尝试轨迹） | 保留 Fluxgate，补充保留天数 |
 | 错误日志独立保留 | 有 | 记录内含失败原因 | 合并为请求日志的失败视图 + 保留策略 |
 | **客户端指纹（网关自身、23 个请求头预设、5 个透传项）** | 有 | 无 | **已移植**：`internal/clientprofile` |
-| **用量统计（token 记账、窗口聚合）** | 有 | 无 | 待移植：`gateway_usage_events` + `GET /management/usage` |
+| **用量统计（token 记账、窗口聚合）** | 有 | 无 | 已移植：`gateway_usage_daily` + `GET /management/usage` |
 | **账号自动探测（四则运算题）** | 有 | 无 | 待移植：`internal/probe` + 调度器 |
 | **内部渠道固定（model pin + 探测/验证）** | 有 | 无 | 待移植：上游/模型级固定 + 注入 `provider.only/order` |
 | **IPv6 代理池（租约、换 IP、一号一 IP）** | 有 | 无 | 待移植：`internal/proxypool` + `proxy_pools` 资源 |
@@ -65,12 +65,15 @@
 - [x] **阶段 2：用量统计**（token 记账 + 概览/用量页）
   - 新增 `internal/usage`：跟随响应读取上游自报的 usage（JSON 体 / SSE 末帧 / Responses 与
     embeddings 形状），不缓冲、不延迟转发；超过 2 MiB 不扫描，记为「未知」而非 0。
-  - 新增 `gateway_usage_events`（时间/模型/上游/密钥索引，按条数裁剪），
-    `GET /management/usage`（窗口 today/24h/7d/30d/all + 模型/密钥/上游筛选）、
+  - 使用 `gateway_usage_daily`，按服务端时区的自然日、渠道累计请求数和 token 数，
+    每次请求只更新累计值，不保留逐请求用量明细；每天总量由各渠道累计得出。
+    历史汇总长期保留，数量只随天数和渠道数增长；旧用量明细启动时在事务内汇总迁移并删除，
+    以前已被条数限制删除的数据无法恢复。
+    `GET /management/usage`（窗口 today/yesterday/7d/30d/all + 渠道筛选）、
     `DELETE /management/usage`。
-  - 运行策略新增 `gateway.usage.enabled` / `gateway.usage.keep`，环境变量
-    `FLUXGATE_USAGE_LOG_ENABLED` / `FLUXGATE_USAGE_LOG_KEEP`。
-  - 管理台新增「用量」页：窗口选择、四项汇总、按模型/上游/密钥三张分组表、保留范围说明。
+  - 运行策略 `gateway.usage.enabled`、环境变量 `FLUXGATE_USAGE_LOG_ENABLED` 控制是否累计；
+    关闭后已有汇总仍可查看和清空。旧 `gateway.usage.keep`、`FLUXGATE_USAGE_LOG_KEEP` 忽略。
+  - 管理台「用量」页：自然日窗口选择、四项汇总、每天总量、渠道总量和每天渠道用量。
 - [x] **阶段 3：账号自动探测**（启动/冷却恢复/空闲三类触发）
   - 新增 `internal/probe`：随机多位数四则运算题（两个操作数 + `+ - * /`，除法整除，
     答案不出现在题干里）+ 答案校验（chat / responses / data 信封 / 纯文本），按上游状态

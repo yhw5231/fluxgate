@@ -165,16 +165,23 @@ func TestResolveWindow(t *testing.T) {
 		t.Fatalf("today since = %v, want local midnight %v", since, expected.UTC())
 	}
 
-	cases := map[string]time.Duration{
-		Window24h: 24 * time.Hour,
-		Window7d:  7 * 24 * time.Hour,
-		Window30d: 30 * 24 * time.Hour,
+	cases := map[string]int{
+		Window7d:  -6,
+		Window30d: -29,
 	}
-	for window, span := range cases {
+	for window, days := range cases {
 		name, since, until := ResolveWindow(window, now)
-		if name != window || !since.Equal(now.Add(-span)) || !until.Equal(now) {
+		if name != window || !since.Equal(expected.AddDate(0, 0, days)) || !until.Equal(now) {
 			t.Fatalf("%s window = %q, %v, %v", window, name, since, until)
 		}
+	}
+	name, since, until = ResolveWindow(WindowYesterday, now)
+	if name != WindowYesterday || !since.Equal(expected.AddDate(0, 0, -1)) || !until.Equal(expected) {
+		t.Fatalf("yesterday window = %q, %v, %v", name, since, until)
+	}
+	name, since, until = ResolveWindow(Window24h, now)
+	if name != WindowToday || !since.Equal(expected) || !until.Equal(now) {
+		t.Fatalf("legacy 24h window = %q, %v, %v; want today", name, since, until)
 	}
 
 	allName, allSince, _ := ResolveWindow("all", now)
@@ -188,6 +195,35 @@ func TestResolveWindow(t *testing.T) {
 	}
 	if name, _, _ := ResolveWindow("  ", now); name != Window7d {
 		t.Fatalf("blank window = %q, want %q", name, Window7d)
+	}
+}
+
+func TestResolveWindowUsesServerCalendarAcrossDST(t *testing.T) {
+	zone, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		t.Fatal(err)
+	}
+	previous := time.Local
+	time.Local = zone
+	t.Cleanup(func() { time.Local = previous })
+	for _, day := range []struct {
+		month time.Month
+		day   int
+		hours time.Duration
+	}{
+		{time.March, 9, 23},
+		{time.November, 2, 25},
+	} {
+		now := time.Date(2026, day.month, day.day, 12, 0, 0, 0, zone)
+		_, since, until := ResolveWindow(WindowYesterday, now)
+		if until.Sub(since) != day.hours*time.Hour {
+			t.Fatalf("yesterday on %v = %v hours, want %v", now, until.Sub(since).Hours(), day.hours)
+		}
+		_, since, _ = ResolveWindow(Window7d, now.UTC())
+		want := time.Date(2026, day.month, day.day-6, 0, 0, 0, 0, zone)
+		if !since.Equal(want) {
+			t.Fatalf("seven days on %v since %v, want %v", now, since, want)
+		}
 	}
 }
 

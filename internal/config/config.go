@@ -83,8 +83,7 @@ type Config struct {
 	Breaker               breaker.Policy
 	// RequestLog bounds the gateway's record of the requests it served.
 	RequestLog policy.RequestLogPolicy
-	// Usage bounds the gateway's token accounting: whether what each answer cost
-	// is recorded, and how many records the log holds.
+	// Usage controls daily token accounting by channel.
 	Usage policy.UsagePolicy
 	// Probe says when the gateway checks that an upstream credential still works.
 	Probe policy.ProbePolicy
@@ -218,9 +217,8 @@ func Load() (Config, error) {
 	if cfg.Usage.Enabled, err = boolEnv("FLUXGATE_USAGE_LOG_ENABLED", cfg.Usage.Enabled); err != nil {
 		return Config{}, err
 	}
-	if cfg.Usage.Keep, err = intEnv("FLUXGATE_USAGE_LOG_KEEP", cfg.Usage.Keep, true); err != nil {
-		return Config{}, err
-	}
+	// FLUXGATE_USAGE_LOG_KEEP belonged to per-request records. Ignore it for
+	// compatibility with older deployments; daily aggregates are not pruned.
 	if cfg.Probe.Enabled, err = boolEnv("FLUXGATE_PROBE_ENABLED", cfg.Probe.Enabled); err != nil {
 		return Config{}, err
 	}

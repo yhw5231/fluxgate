@@ -103,8 +103,14 @@ func (s *MemorySelector) SetRoutes(routes []domain.Route) {
 	copied := append([]domain.Route(nil), routes...)
 	sort.SliceStable(copied, func(i, j int) bool { return copied[i].ID < copied[j].ID })
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	s.routes = copied
+	limiter := s.limiter
+	s.mu.Unlock()
+	// A higher limit or a newly eligible line can unblock a request even
+	// when no active request has finished yet.
+	if notifier, ok := limiter.(interface{ RoutesChanged() }); ok {
+		notifier.RoutesChanged()
+	}
 }
 
 // SetConcurrencyLimiter installs the counter that says which keys or lines are at

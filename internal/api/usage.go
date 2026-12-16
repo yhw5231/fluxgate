@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"net/http"
-	"strconv"
 	"strings"
 	"time"
 
@@ -13,12 +12,11 @@ import (
 
 // What the gateway was paid in tokens.
 //
-//	GET /management/usage?window=today|24h|7d|30d|all
+//	GET /management/usage?window=today|yesterday|7d|30d|all
 //
 // A request record says what happened to a request; it does not say what the
 // request cost. The upstream states that in its answer — prompt and completion
-// tokens — and this endpoint sums those statements over a window, by model, by
-// upstream, and by client key.
+// tokens — and this endpoint reads counters accumulated per day and channel.
 //
 // The totals are only as good as what the upstream reported: a provider that
 // answers without a usage object leaves a request counted but uncosted, and the
@@ -29,23 +27,18 @@ import (
 // It is satisfied by the SQLite store; a gateway assembled without one keeps no
 // usage record and this endpoint answers 503.
 type UsageLog interface {
-	// AppendUsageEvent stores one record, keeping the log bounded to the newest
-	// keep records.
+	// AppendUsageEvent increments a day/channel bucket. The legacy keep argument
+	// is ignored; individual request observations are never retained.
 	AppendUsageEvent(ctx context.Context, event usage.Event, keep int) error
-	// QueryUsage sums the records a filter matches, given the retention the log
-	// actually has.
+	// QueryUsage sums daily counters and returns their channel breakdowns.
 	QueryUsage(ctx context.Context, filter usage.Filter, retention usage.Retention) (usage.Summary, error)
-	// UsageRetention reports how much the log holds and how far back it reaches.
+	// UsageRetention reports available history even when accumulation is disabled.
+	// The legacy keep argument is ignored.
 	UsageRetention(ctx context.Context, keep int, enabled bool) (usage.Retention, error)
 	// ClearUsageEvents empties the log, which is how an operator starts a fresh
 	// measurement after a change.
 	ClearUsageEvents(ctx context.Context) (int64, error)
 }
-
-// usageBreakdownLimit is how many groups each breakdown lists. The totals are
-// always complete; the groups are a reading of where the cost went, and a dozen
-// names is more than a view can compare at a glance.
-const usageBreakdownLimit = 12
 
 // handleUsage answers one usage question.
 func (s *Server) handleUsage(w http.ResponseWriter, r *http.Request) {
@@ -64,22 +57,19 @@ func (s *Server) handleUsage(w http.ResponseWriter, r *http.Request) {
 	filter := usage.Filter{
 		Since:   since,
 		Until:   until,
-		Model:   strings.TrimSpace(r.URL.Query().Get("model")),
 		Channel: strings.TrimSpace(r.URL.Query().Get("channel")),
-		Limit:   usageBreakdownLimit,
 	}
-	if raw := strings.TrimSpace(r.URL.Query().Get("key_id")); raw != "" {
-		id, err := strconv.ParseInt(raw, 10, 64)
-		if err != nil || id < 0 {
-			writeError(w, http.StatusBadRequest, "invalid_filter", "key_id must be a row id")
+	for _, key := range []string{"model", "key_id"} {
+		if strings.TrimSpace(r.URL.Query().Get(key)) != "" {
+			writeError(w, http.StatusBadRequest, "invalid_filter",
+				"daily usage supports channel filters only; model and key details are not stored")
 			return
 		}
-		filter.KeyID = id
 	}
 
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
-	retention, err := s.Usage.UsageRetention(ctx, applied.Keep, applied.Enabled)
+	retention, err := s.Usage.UsageRetention(ctx, 0, applied.Enabled)
 	if err != nil {
 		s.logger().Error("usage_retention_read_failed", "error", err.Error())
 		writeError(w, http.StatusInternalServerError, "usage_log_unreadable", "failed to read the usage log")
@@ -92,6 +82,7 @@ func (s *Server) handleUsage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	summary.Window = window
+	summary.Timezone = time.Local.String()
 	summary.Since = since
 	summary.Until = until
 	if summary.Since.IsZero() {
@@ -129,7 +120,7 @@ func (s *Server) handleUsageClear(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"cleared": removed})
 }
 
-// recordUsage stores what the answer of one served request cost.
+// recordUsage adds one answer's cost to its day/channel counters.
 //
 // It is written after the answer has been relayed: the caller's context is done
 // by then, so a cancelled request would drop the record of the request that was
@@ -144,16 +135,8 @@ func (s *Server) recordUsage(r *http.Request, record domain.RequestRecord, tap *
 	}
 	prompt, completion, reported := tap.Usage()
 	event := usage.Event{
-		RequestID:        record.RequestID,
 		At:               record.At,
-		Path:             record.Path,
-		Model:            record.Model,
-		ClientIP:         record.ClientIP,
-		KeyID:            record.KeyID,
-		KeyName:          record.KeyName,
 		Status:           record.Status,
-		Stream:           record.Stream,
-		DurationMS:       record.DurationMS,
 		PromptTokens:     prompt,
 		CompletionTokens: completion,
 		Reported:         reported,
@@ -178,7 +161,7 @@ func (s *Server) recordUsage(r *http.Request, record domain.RequestRecord, tap *
 
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
 	defer cancel()
-	if err := s.Usage.AppendUsageEvent(ctx, event, applied.Keep); err != nil {
+	if err := s.Usage.AppendUsageEvent(ctx, event, 0); err != nil {
 		s.logger().Warn("usage_write_failed", "error", err.Error())
 	}
 }

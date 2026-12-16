@@ -1029,7 +1029,7 @@ func (s *Server) handleProxy(endpoint proxyEndpoint) http.HandlerFunc {
 		// the request cost in the body, or in the final event of a stream, and the
 		// gateway is the only party that ever sees it. The tap is installed after
 		// any job capture, so it observes exactly the bytes the client receives.
-		if s.Usage != nil {
+		if s.Usage != nil && s.currentPolicy().Usage.Enabled {
 			usageTap = usage.NewTap(result.Response.Body, envelope.Stream || events)
 			result.Response.Body = usageTap
 		}

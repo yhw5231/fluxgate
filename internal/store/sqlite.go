@@ -967,6 +967,10 @@ func (s *SQLiteStore) loadChannelRows(ctx context.Context, routes []domain.Route
 	defer rows.Close()
 
 	channels := make([]domain.Channel, 0)
+	// Saving an upstream rebuilds route_channels. Its model route, account
+	// and token survive even when the new row gets a different ID. Preserve
+	// separate slots for manually configured duplicates in channelQuery order.
+	lineCounts := make(map[string]int)
 	for rows.Next() {
 		var (
 			routeID, channelID, accountID, siteID     int64
@@ -1017,8 +1021,14 @@ func (s *SQLiteStore) loadChannelRows(ctx context.Context, routes []domain.Route
 			baseURL = forced
 		}
 
+		lineKey := fmt.Sprintf("%d/%d/%d", routeID, accountID, tokenID.Int64)
+		lineCounts[lineKey]++
+		if n := lineCounts[lineKey]; n > 1 {
+			lineKey += "/" + strconv.Itoa(n)
+		}
 		channel := domain.Channel{
 			ID:                   strconv.FormatInt(channelID, 10),
+			LineKey:              lineKey,
 			Name:                 siteName,
 			BaseURL:              baseURL,
 			APIKey:               credential,

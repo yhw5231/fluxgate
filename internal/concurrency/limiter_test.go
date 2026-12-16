@@ -67,6 +67,51 @@ func TestLimiterCountsUpToTheConfiguredLimit(t *testing.T) {
 	}
 }
 
+func TestLimiterConcurrentRequestsAfterEnablingKeyLimit(t *testing.T) {
+	limiter := NewLimiter()
+	first := keyChannel(1, "model-a", "shared", 0)
+	second := keyChannel(1, "model-b", "shared", 5)
+	// Four requests started before the key was limited. All subsequent
+	// attempts must contend for the one remaining slot across both models.
+	var releases []func()
+	for range 4 {
+		release, ok := limiter.Acquire(first)
+		if !ok {
+			t.Fatal("unlimited key rejected a request")
+		}
+		releases = append(releases, release)
+	}
+	first.KeyConcurrency = 5
+	start := make(chan struct{})
+	results := make(chan func(), 32)
+	for i := range cap(results) {
+		line := first
+		if i%2 == 0 {
+			line = second
+		}
+		go func() {
+			<-start
+			release, _ := limiter.Acquire(line)
+			results <- release
+		}()
+	}
+	close(start)
+	for range cap(results) {
+		if release := <-results; release != nil {
+			releases = append(releases, release)
+		}
+	}
+	if len(releases) != 5 || !limiter.Busy(second) {
+		t.Fatalf("admitted %d requests, want exactly 5 and a busy key", len(releases))
+	}
+	for _, release := range releases {
+		release()
+	}
+	if len(limiter.inFlight) != 0 {
+		t.Fatal("finished requests left key or line counters behind")
+	}
+}
+
 // A key is an account: every line presenting it draws from the same allowance,
 // whichever route it is on. Two upstreams that happen to use one key string are
 // two accounts, and are counted separately.

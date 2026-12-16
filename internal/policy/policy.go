@@ -49,7 +49,6 @@ const (
 	KeyRequestLogKeep    = "gateway.request_log.keep"
 
 	KeyUsageEnabled                = "gateway.usage.enabled"
-	KeyUsageKeep                   = "gateway.usage.keep"
 	KeyTrafficMonthlyInboundBytes  = "gateway.traffic_limit.monthly_inbound_bytes"
 	KeyTrafficMonthlyOutboundBytes = "gateway.traffic_limit.monthly_outbound_bytes"
 	KeyTrafficMonthlyTotalBytes    = "gateway.traffic_limit.monthly_total_bytes"
@@ -72,7 +71,6 @@ const (
 	maxBackoffCeilingMS          = int64(10 * 60 * 1000)
 	maxCooldownCeilingSeconds    = int64(7 * 24 * 60 * 60)
 	maxRequestLogKeep            = int64(100000)
-	maxUsageKeep                 = int64(1000000)
 	maxProbeIdleSeconds          = int64(7 * 24 * 60 * 60)
 	maxProbeKeep                 = int64(100000)
 	maxProbeConcurrency          = int64(64)
@@ -147,7 +145,6 @@ func Fields() []Field {
 		{Key: KeyRequestLogKeep, Section: SectionRequestLog, Kind: KindInt, Unit: "count", Min: number(1), Max: number(float64(maxRequestLogKeep))},
 
 		{Key: KeyUsageEnabled, Section: SectionUsage, Kind: KindBool},
-		{Key: KeyUsageKeep, Section: SectionUsage, Kind: KindInt, Unit: "count", Min: number(1), Max: number(float64(maxUsageKeep))},
 		{Key: KeyTrafficMonthlyInboundBytes, Section: SectionTrafficLimit, Kind: KindInt, Unit: "bytes", Min: number(0), Max: number(float64(maxTrafficLimitBytes))},
 		{Key: KeyTrafficMonthlyOutboundBytes, Section: SectionTrafficLimit, Kind: KindInt, Unit: "bytes", Min: number(0), Max: number(float64(maxTrafficLimitBytes))},
 		{Key: KeyTrafficMonthlyTotalBytes, Section: SectionTrafficLimit, Kind: KindInt, Unit: "bytes", Min: number(0), Max: number(float64(maxTrafficLimitBytes))},
@@ -206,15 +203,10 @@ type ProbePolicy struct {
 	Keep int
 }
 
-// UsagePolicy bounds the gateway's token accounting: whether the cost of each
-// request is recorded at all, and how many records the log holds. It is separate
-// from the request log because the two answer different questions and are kept
-// for different lengths of time: the request log explains one failure, while the
-// usage log measures what a period cost.
+// UsagePolicy controls token accounting. Counts accumulate by calendar day and
+// channel, independently of the request log, and remain until explicitly cleared.
 type UsagePolicy struct {
 	Enabled bool
-	// Keep is how many usage records the log holds. The newest ones are kept.
-	Keep int
 }
 
 // RequestLogPolicy bounds the gateway's record of the requests it serves. What
@@ -255,7 +247,7 @@ func Default() Policy {
 			Multiplier:   defaultCooldownMultiplier,
 		},
 		RequestLog: RequestLogPolicy{Enabled: defaultRequestLogEnabled, Keep: defaultRequestLogKeep},
-		Usage:      UsagePolicy{Enabled: defaultUsageEnabled, Keep: defaultUsageKeep},
+		Usage:      UsagePolicy{Enabled: defaultUsageEnabled},
 		Probe: ProbePolicy{
 			Enabled:     true,
 			Startup:     defaultProbeStartup,
@@ -277,7 +269,6 @@ const (
 	defaultRequestLogEnabled     = true
 	defaultRequestLogKeep        = 1000
 	defaultUsageEnabled          = true
-	defaultUsageKeep             = 100000
 	defaultProbeStartup          = true
 	defaultProbeIdleSeconds      = 2 * 60 * 60
 	defaultProbeConcurrency      = 4
@@ -315,7 +306,6 @@ func (p Policy) Values() map[string]any {
 		KeyRequestLogKeep:    int64(p.RequestLog.Keep),
 
 		KeyUsageEnabled:                p.Usage.Enabled,
-		KeyUsageKeep:                   int64(p.Usage.Keep),
 		KeyTrafficMonthlyInboundBytes:  p.TrafficLimit.MonthlyInboundBytes,
 		KeyTrafficMonthlyOutboundBytes: p.TrafficLimit.MonthlyOutboundBytes,
 		KeyTrafficMonthlyTotalBytes:    p.TrafficLimit.MonthlyTotalBytes,
@@ -355,6 +345,11 @@ func FromSettings(settings map[string]string, base Policy) (Policy, []string) {
 	owned := ownedNamespaces()
 	keys := make([]string, 0, len(settings))
 	for key := range settings {
+		// Older versions bounded individual usage records. Daily aggregates have
+		// no record limit, so leave that obsolete setting inert on upgrades.
+		if key == "gateway.usage.keep" {
+			continue
+		}
 		if _, mine := owned[namespace(key)]; mine {
 			keys = append(keys, key)
 		}
@@ -457,8 +452,6 @@ func Validate(p Policy) error {
 		return ConstraintError{KeyBreakerCooldownMultiplier, "must be at least 1"}
 	case p.RequestLog.Keep < 1 || p.RequestLog.Keep > int(maxRequestLogKeep):
 		return ConstraintError{KeyRequestLogKeep, fmt.Sprintf("must be between 1 and %d", maxRequestLogKeep)}
-	case p.Usage.Keep < 1 || p.Usage.Keep > int(maxUsageKeep):
-		return ConstraintError{KeyUsageKeep, fmt.Sprintf("must be between 1 and %d", maxUsageKeep)}
 	case p.TrafficLimit.MonthlyInboundBytes < 0 || p.TrafficLimit.MonthlyInboundBytes > maxTrafficLimitBytes:
 		return ConstraintError{KeyTrafficMonthlyInboundBytes, fmt.Sprintf("must be between 0 and %d bytes", maxTrafficLimitBytes)}
 	case p.TrafficLimit.MonthlyOutboundBytes < 0 || p.TrafficLimit.MonthlyOutboundBytes > maxTrafficLimitBytes:
@@ -702,12 +695,6 @@ func setValue(current Policy, key, text string) (Policy, error) {
 			return current, err
 		}
 		next.Usage.Enabled = flag
-	case KeyUsageKeep:
-		number, err := strconv.Atoi(text)
-		if err != nil {
-			return current, err
-		}
-		next.Usage.Keep = number
 	case KeyTrafficMonthlyInboundBytes, KeyTrafficMonthlyOutboundBytes, KeyTrafficMonthlyTotalBytes:
 		bytes, err := strconv.ParseInt(text, 10, 64)
 		if err != nil {

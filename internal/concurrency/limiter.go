@@ -18,26 +18,23 @@ import (
 	"github.com/yhw5231/fluxgate/internal/domain"
 )
 
-// Limiter counts the requests in flight through each configured scope.
+// Limiter counts in-flight requests even when a scope is currently unlimited.
+// A limit enabled during a long stream must include that stream immediately.
 //
 // It is safe for concurrent use and its zero value is not usable: build one with
 // NewLimiter.
 type Limiter struct {
 	mu       sync.Mutex
 	inFlight map[string]int
-	// released is closed and replaced every time a slot is handed back. A waiting
-	// request observes the channel that is current when it starts waiting, so it
-	// is woken by the next release instead of polling — and being woken is only a
-	// hint: it re-checks the line it wants and waits again if another request took
-	// the slot first.
-	released chan struct{}
+	// A release or a routing update can make capacity available to waiters.
+	changed chan struct{}
 }
 
 // NewLimiter returns a limiter with nothing in flight.
 func NewLimiter() *Limiter {
 	return &Limiter{
 		inFlight: make(map[string]int),
-		released: make(chan struct{}),
+		changed:  make(chan struct{}),
 	}
 }
 
@@ -48,44 +45,32 @@ func (l *Limiter) Busy(channel domain.Channel) bool {
 	if l == nil || (channel.KeyConcurrency <= 0 && channel.ChannelConcurrency <= 0) {
 		return false
 	}
+	key, line := keyScope(channel), channelScope(channel)
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return (channel.KeyConcurrency > 0 && l.inFlight[keyScope(channel)] >= channel.KeyConcurrency) ||
-		(channel.ChannelConcurrency > 0 && l.inFlight[channelScope(channel)] >= channel.ChannelConcurrency)
+	return l.busyLocked(key, line, channel.KeyConcurrency, channel.ChannelConcurrency)
 }
 
-// Acquire takes the configured key and channel slots and answers the release to
-// call when the request is over. It answers false when either scope is at its
-// limit, which is the race the selector cannot close: two requests can be chosen
-// between being chosen and being taken. The release is safe to call more than
-// once and from any goroutine, because the body of an answer is closed wherever
-// the answer itself ends.
+func (l *Limiter) busyLocked(key, line string, keyLimit, lineLimit int) bool {
+	return (keyLimit > 0 && l.inFlight[key] >= keyLimit) ||
+		(lineLimit > 0 && l.inFlight[line] >= lineLimit)
+}
+
+// Acquire checks both limits and records the request in both scopes atomically.
+// The caller may safely release the request more than once.
 func (l *Limiter) Acquire(channel domain.Channel) (func(), bool) {
-	if l == nil || (channel.KeyConcurrency <= 0 && channel.ChannelConcurrency <= 0) {
+	if l == nil {
 		return func() {}, true
 	}
-	keys := make([]string, 0, 2)
-	if channel.KeyConcurrency > 0 {
-		keys = append(keys, keyScope(channel))
-	}
-	if channel.ChannelConcurrency > 0 {
-		keys = append(keys, channelScope(channel))
-	}
+	key, line := keyScope(channel), channelScope(channel)
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if channel.KeyConcurrency > 0 && l.inFlight[keyScope(channel)] >= channel.KeyConcurrency {
+	if l.busyLocked(key, line, channel.KeyConcurrency, channel.ChannelConcurrency) {
 		return nil, false
 	}
-	if channel.ChannelConcurrency > 0 && l.inFlight[channelScope(channel)] >= channel.ChannelConcurrency {
-		return nil, false
-	}
-	for _, key := range keys {
-		l.inFlight[key]++
-	}
-	var once sync.Once
-	return func() {
-		once.Do(func() { l.release(keys) })
-	}, true
+	l.inFlight[key]++
+	l.inFlight[line]++
+	return sync.OnceFunc(func() { l.release(key, line) }), true
 }
 
 func keyScope(channel domain.Channel) string {
@@ -93,15 +78,18 @@ func keyScope(channel domain.Channel) string {
 }
 
 func channelScope(channel domain.Channel) string {
+	if channel.LineKey != "" {
+		return "\x00line\x00" + channel.LineKey + "\x00" + channel.CredentialKey()
+	}
 	return "\x00channel\x00" + channel.ID
 }
 
 // release hands one slot back in every scope the request acquired and wakes
 // whoever is waiting for one.
-func (l *Limiter) release(keys []string) {
+func (l *Limiter) release(key, line string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	for _, key := range keys {
+	for _, key := range [...]string{key, line} {
 		if l.inFlight[key] <= 1 {
 			// A scope holds nothing any more, so its counter goes with the slot: a
 			// gateway that cycles through many keys does not accumulate old entries.
@@ -110,11 +98,26 @@ func (l *Limiter) release(keys []string) {
 			l.inFlight[key]--
 		}
 	}
-	close(l.released)
-	l.released = make(chan struct{})
+	l.notifyLocked()
 }
 
-// Wake returns the channel that is closed when the next slot is handed back. A
+// RoutesChanged wakes queued requests when an operator raises a limit or
+// adds another eligible line while the original requests are still open.
+func (l *Limiter) RoutesChanged() {
+	if l == nil {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.notifyLocked()
+}
+
+func (l *Limiter) notifyLocked() {
+	close(l.changed)
+	l.changed = make(chan struct{})
+}
+
+// Wake returns a channel closed on the next release or routing update. A
 // caller takes it before it asks whether a scope is busy, so a release that happens
 // while the question is being answered — between asking and waiting — is not
 // missed: the channel it holds is closed by that release, and its wait returns at
@@ -125,7 +128,7 @@ func (l *Limiter) Wake() <-chan struct{} {
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return l.released
+	return l.changed
 }
 
 // Wait blocks until the channel Wake returned is closed, or the context ends. It
@@ -147,9 +150,9 @@ func (l *Limiter) Wait(ctx context.Context, wake <-chan struct{}) error {
 	}
 }
 
-// InFlight reports how many requests the line's key is carrying right now.
+// InFlight reports how many slots the key is using, or zero for an unlimited key.
 func (l *Limiter) InFlight(channel domain.Channel) int {
-	if l == nil {
+	if l == nil || channel.KeyConcurrency <= 0 {
 		return 0
 	}
 	l.mu.Lock()
@@ -157,9 +160,9 @@ func (l *Limiter) InFlight(channel domain.Channel) int {
 	return l.inFlight[keyScope(channel)]
 }
 
-// ChannelInFlight reports how many requests the individual line is carrying.
+// ChannelInFlight reports how many slots the line is using, or zero when unlimited.
 func (l *Limiter) ChannelInFlight(channel domain.Channel) int {
-	if l == nil {
+	if l == nil || channel.ChannelConcurrency <= 0 {
 		return 0
 	}
 	l.mu.Lock()

@@ -2,6 +2,10 @@ package store
 
 import (
 	"context"
+	"fmt"
+	"path/filepath"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -24,194 +28,278 @@ func appendUsage(t *testing.T, store *SQLiteStore, event usage.Event) {
 	}
 }
 
-func TestUsageLogAggregatesWhatItKeeps(t *testing.T) {
-	store := prepareUsageStore(t)
+func queryUsage(t *testing.T, store *SQLiteStore, filter usage.Filter) usage.Summary {
+	t.Helper()
 	ctx := context.Background()
-	now := time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)
-
-	appendUsage(t, store, usage.Event{
-		RequestID: "a", At: now.Add(-2 * time.Hour), Path: "/v1/chat/completions",
-		Model: "gpt-4.1", ChannelID: "1", ChannelName: "Example",
-		KeyID: 7, KeyName: "内部服务", Status: 200,
-		PromptTokens: 100, CompletionTokens: 40, Reported: true,
-	})
-	appendUsage(t, store, usage.Event{
-		RequestID: "b", At: now.Add(-time.Hour), Path: "/v1/chat/completions",
-		Model: "gpt-4.1", ChannelID: "1", ChannelName: "Example",
-		KeyID: 7, KeyName: "内部服务", Status: 200,
-		PromptTokens: 50, CompletionTokens: 10, Reported: true,
-	})
-	appendUsage(t, store, usage.Event{
-		RequestID: "c", At: now.Add(-30 * time.Minute), Path: "/v1/chat/completions",
-		Model: "claude-3", ChannelID: "2", ChannelName: "Other",
-		KeyID: 8, KeyName: "外部", Status: 502,
-	})
-
-	retention, err := store.UsageRetention(ctx, 1000, true)
+	retention, err := store.UsageRetention(ctx, 0, true)
 	if err != nil {
 		t.Fatalf("UsageRetention() error = %v", err)
 	}
-	if retention.Count != 3 || !retention.Enabled || retention.Keep != 1000 {
-		t.Fatalf("retention = %#v, want three records and the configured bound", retention)
-	}
-	if retention.Oldest.IsZero() || retention.Newest.IsZero() {
-		t.Fatalf("retention bounds = %v..%v, want both set", retention.Oldest, retention.Newest)
-	}
-
-	filter := usage.Filter{Since: now.Add(-3 * time.Hour), Until: now}
 	summary, err := store.QueryUsage(ctx, filter, retention)
 	if err != nil {
 		t.Fatalf("QueryUsage() error = %v", err)
 	}
-	if summary.Requests != 3 || summary.Succeeded != 2 || summary.Failed != 1 {
-		t.Fatalf("summary = %#v, want 3 requests, 2 served, 1 failed", summary)
+	return summary
+}
+
+func usageTestTimezone(t *testing.T) {
+	t.Helper()
+	original := time.Local
+	time.Local = time.FixedZone("UTC+8", 8*60*60)
+	t.Cleanup(func() { time.Local = original })
+}
+
+func TestDailyUsageIncrementsOneRowWithoutPruning(t *testing.T) {
+	store := prepareUsageStore(t)
+	ctx := context.Background()
+	at := time.Date(2026, 5, 1, 12, 0, 0, 0, time.Local)
+	for index := 0; index < 100; index++ {
+		if err := store.AppendUsageEvent(ctx, usage.Event{
+			At: at.Add(time.Duration(index) * time.Second), ChannelID: "1", ChannelName: "Example",
+			Status: 200, PromptTokens: 10, CompletionTokens: 4, Reported: true,
+		}, 3); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if summary.PromptTokens != 150 || summary.CompletionTokens != 50 || summary.TotalTokens != 200 {
-		t.Fatalf("tokens = %d/%d/%d, want 150/50/200",
-			summary.PromptTokens, summary.CompletionTokens, summary.TotalTokens)
+	summary := queryUsage(t, store, usage.Filter{})
+	if summary.Requests != 100 || summary.Succeeded != 100 || summary.Failed != 0 || summary.Reported != 100 {
+		t.Fatalf("request counters = %#v", summary)
 	}
-	if summary.Reported != 2 {
-		t.Fatalf("reported = %d, want the two requests that stated their usage", summary.Reported)
+	if summary.PromptTokens != 1000 || summary.CompletionTokens != 400 || summary.TotalTokens != 1400 {
+		t.Fatalf("token counters = %#v", summary)
 	}
-	if len(summary.Models) != 2 {
-		t.Fatalf("models = %#v, want two groups", summary.Models)
+	if summary.Retention.Count != 100 || summary.Retention.Rows != 1 || summary.Retention.Days != 1 || summary.Retention.Keep != 0 {
+		t.Fatalf("retention = %#v, want 100 requests in one daily/channel row", summary.Retention)
 	}
-	// The groups are ordered by what they cost, so the model that used the most
-	// tokens is read first.
-	if summary.Models[0].Name != "gpt-4.1" || summary.Models[0].TotalTokens != 200 {
-		t.Fatalf("first model group = %#v, want gpt-4.1 with 200 tokens", summary.Models[0])
+	if !summary.Retention.Oldest.Equal(at) || !summary.Retention.Newest.Equal(at.Add(99*time.Second)) {
+		t.Fatalf("retention time bounds = %#v", summary.Retention)
 	}
-	// A request that stated no usage is still grouped by its model, with zero
-	// tokens: it happened, it just cannot be costed.
-	if summary.Models[1].Name != "claude-3" || summary.Models[1].Requests != 1 {
-		t.Fatalf("second model group = %#v, want claude-3 counted without tokens", summary.Models[1])
+	if len(summary.Daily) != 1 || summary.Daily[0].Day != "2026-05-01" || summary.Daily[0].TotalTokens != 1400 || len(summary.Daily[0].Channels) != 1 {
+		t.Fatalf("daily counters = %#v", summary.Daily)
 	}
-	if len(summary.Channels) != 2 || summary.Channels[0].Name != "Example" {
-		t.Fatalf("channel groups = %#v", summary.Channels)
+	var schema string
+	if err := store.db.QueryRow(`SELECT sql FROM sqlite_master WHERE name = 'gateway_usage_daily'`).Scan(&schema); err != nil {
+		t.Fatal(err)
 	}
-	if len(summary.Keys) != 2 {
-		t.Fatalf("key groups = %#v", summary.Keys)
-	}
-	if summary.Retention.Count != retention.Count {
-		t.Fatalf("summary retention = %#v, want the retention it was given", summary.Retention)
+	for _, column := range []string{"request_id", "client_ip", "key_name", "model", "duration_ms"} {
+		if strings.Contains(schema, column) {
+			t.Fatalf("daily schema retains request detail %q", column)
+		}
 	}
 }
 
-func TestUsageLogNarrowsByModelKeyAndChannel(t *testing.T) {
+func TestDailyUsageUsesLocalDaysAndExclusiveMidnight(t *testing.T) {
+	usageTestTimezone(t)
 	store := prepareUsageStore(t)
-	ctx := context.Background()
-	at := time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)
+	midnight := time.Date(2026, 5, 2, 0, 0, 0, 0, time.Local)
 	for _, event := range []usage.Event{
-		{RequestID: "1", At: at, Model: "gpt-4.1", ChannelID: "10", ChannelName: "Alpha", KeyID: 3, KeyName: "k3", Status: 200, PromptTokens: 10, Reported: true},
-		{RequestID: "2", At: at.Add(time.Minute), Model: "GPT-4.1", ChannelID: "20", ChannelName: "Beta", KeyID: 4, KeyName: "k4", Status: 200, PromptTokens: 20, Reported: true},
-		{RequestID: "3", At: at.Add(2 * time.Minute), Model: "claude-3", ChannelID: "10", ChannelName: "Alpha", KeyID: 3, KeyName: "k3", Status: 200, PromptTokens: 30, Reported: true},
+		{At: midnight.Add(-time.Nanosecond), ChannelID: "a", ChannelName: "Alpha", Status: 200, PromptTokens: 10},
+		{At: midnight, ChannelID: "a", ChannelName: "Alpha", Status: 200, CompletionTokens: 20},
+		{At: midnight.Add(time.Second), ChannelID: "b", ChannelName: "Beta", Status: 502},
 	} {
 		appendUsage(t, store, event)
 	}
-	retention, err := store.UsageRetention(ctx, 1000, true)
-	if err != nil {
-		t.Fatalf("UsageRetention() error = %v", err)
+	all := queryUsage(t, store, usage.Filter{})
+	if all.Retention.Days != 2 || all.Retention.Rows != 3 || all.Requests != 3 || all.Reported != 2 || all.Failed != 1 {
+		t.Fatalf("all days = %#v", all)
 	}
-
-	// A model is matched without case, so the two spellings of one model are one
-	// question.
-	summary, err := store.QueryUsage(ctx, usage.Filter{Model: "gpt-4.1"}, retention)
-	if err != nil {
-		t.Fatalf("QueryUsage(model) error = %v", err)
+	if len(all.Daily) != 2 || all.Daily[0].Day != "2026-05-02" || all.Daily[0].Requests != 2 || all.Daily[1].Day != "2026-05-01" {
+		t.Fatalf("daily totals = %#v", all.Daily)
 	}
-	if summary.Requests != 2 || summary.PromptTokens != 30 {
-		t.Fatalf("model filter = %#v, want the two spellings", summary)
+	yesterday := queryUsage(t, store, usage.Filter{Since: midnight.AddDate(0, 0, -1), Until: midnight})
+	if yesterday.Requests != 1 || yesterday.TotalTokens != 10 {
+		t.Fatalf("midnight upper bound included the next day: %#v", yesterday)
 	}
-
-	summary, err = store.QueryUsage(ctx, usage.Filter{KeyID: 3}, retention)
-	if err != nil {
-		t.Fatalf("QueryUsage(key) error = %v", err)
-	}
-	if summary.Requests != 2 || summary.PromptTokens != 40 {
-		t.Fatalf("key filter = %#v", summary)
-	}
-
-	// The channel is matched by either its name or its id, because the usage
-	// rows carry both.
-	summary, err = store.QueryUsage(ctx, usage.Filter{Channel: "Alpha"}, retention)
-	if err != nil {
-		t.Fatalf("QueryUsage(channel name) error = %v", err)
-	}
-	if summary.Requests != 2 {
-		t.Fatalf("channel name filter = %#v", summary)
-	}
-	summary, err = store.QueryUsage(ctx, usage.Filter{Channel: "20"}, retention)
-	if err != nil {
-		t.Fatalf("QueryUsage(channel id) error = %v", err)
-	}
-	if summary.Requests != 1 {
-		t.Fatalf("channel id filter = %#v", summary)
+	today := queryUsage(t, store, usage.Filter{Since: midnight, Until: midnight.Add(12 * time.Hour)})
+	if today.Requests != 2 || today.TotalTokens != 20 || today.Timezone != "UTC+8" {
+		t.Fatalf("local calendar day = %#v", today)
 	}
 }
 
-func TestUsageLogKeepsTheNewestRecords(t *testing.T) {
+func TestDailyUsageKeepsChannelIdentityAcrossRenames(t *testing.T) {
 	store := prepareUsageStore(t)
-	ctx := context.Background()
-	at := time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)
-	for index := 0; index < 5; index++ {
-		if err := store.AppendUsageEvent(ctx, usage.Event{
-			RequestID: string(rune('a' + index)), At: at.Add(time.Duration(index) * time.Minute),
-			Model: "m", PromptTokens: int64(index), Reported: true,
-		}, 3); err != nil {
-			t.Fatalf("AppendUsageEvent() error = %v", err)
+	at := time.Date(2026, 5, 1, 12, 0, 0, 0, time.Local)
+	for _, event := range []usage.Event{
+		{At: at, ChannelID: "a", ChannelName: "Shared", Status: 200, PromptTokens: 10},
+		{At: at.Add(time.Second), ChannelID: "b", ChannelName: "Shared", Status: 200, PromptTokens: 20},
+		{At: at.Add(2 * time.Second), ChannelID: "a", ChannelName: "Renamed", Status: 200, PromptTokens: 30},
+		// A delayed older answer must not restore an obsolete channel label.
+		{At: at.Add(time.Nanosecond), ChannelID: "a", ChannelName: "Old", Status: 200, PromptTokens: 40},
+		{At: at.AddDate(0, 0, 1), ChannelID: "a", ChannelName: "Latest", Status: 200, PromptTokens: 50},
+	} {
+		appendUsage(t, store, event)
+	}
+	summary := queryUsage(t, store, usage.Filter{})
+	if summary.Retention.Rows != 3 || len(summary.Channels) != 2 {
+		t.Fatalf("channel identities were merged or split: %#v", summary)
+	}
+	if summary.Channels[0].ID != "a" || summary.Channels[0].Name != "Latest" || summary.Channels[0].TotalTokens != 130 {
+		t.Fatalf("renamed channel = %#v", summary.Channels[0])
+	}
+	if summary.Daily[1].Channels[0].Name != "Renamed" {
+		t.Fatalf("out-of-order answer restored the old name: %#v", summary.Daily[1])
+	}
+	for _, filter := range []usage.Filter{{Channel: "a"}, {Channel: "Shared"}} {
+		filtered := queryUsage(t, store, filter)
+		if (filter.Channel == "a" && filtered.TotalTokens != 130) || (filter.Channel == "Shared" && filtered.TotalTokens != 20) {
+			t.Fatalf("channel filter %q = %#v", filter.Channel, filtered)
 		}
 	}
-	retention, err := store.UsageRetention(ctx, 3, true)
-	if err != nil {
-		t.Fatalf("UsageRetention() error = %v", err)
-	}
-	if retention.Count != 3 {
-		t.Fatalf("retention count = %d, want the log bounded to 3", retention.Count)
-	}
-	summary, err := store.QueryUsage(ctx, usage.Filter{}, retention)
-	if err != nil {
-		t.Fatalf("QueryUsage() error = %v", err)
-	}
-	// The newest three are records 2, 3 and 4, whose prompt tokens are 2+3+4.
-	if summary.PromptTokens != 9 {
-		t.Fatalf("prompt tokens = %d, want the newest three records", summary.PromptTokens)
-	}
 }
 
-func TestUsageRetentionReportsADisabledLog(t *testing.T) {
+func TestDailyUsageTotalsAndDailyChannelsAreNeverTruncated(t *testing.T) {
 	store := prepareUsageStore(t)
-	retention, err := store.UsageRetention(context.Background(), 500, false)
-	if err != nil {
-		t.Fatalf("UsageRetention() error = %v", err)
+	at := time.Date(2026, 5, 1, 12, 0, 0, 0, time.Local)
+	for index := 1; index <= 15; index++ {
+		appendUsage(t, store, usage.Event{At: at, ChannelID: fmt.Sprint(index), ChannelName: "Shared", Status: 200, PromptTokens: int64(index)})
 	}
-	if retention.Enabled || retention.Count != 0 || retention.Keep != 500 {
-		t.Fatalf("retention = %#v, want a disabled log", retention)
+	all := queryUsage(t, store, usage.Filter{})
+	if len(all.Channels) != 15 || all.TotalTokens != 120 {
+		t.Fatalf("default query must include every channel: %#v", all)
+	}
+	limited := queryUsage(t, store, usage.Filter{Limit: 2})
+	if len(limited.Channels) != 2 || limited.TotalTokens != 120 || len(limited.Daily[0].Channels) != 15 || limited.Daily[0].TotalTokens != 120 {
+		t.Fatalf("ranking limit changed totals or daily channels: %#v", limited)
 	}
 }
 
-func TestUsageLogCanBeCleared(t *testing.T) {
+func TestDailyUsageRemainsReadableWhenDisabledAndCanBeCleared(t *testing.T) {
 	store := prepareUsageStore(t)
 	ctx := context.Background()
-	appendUsage(t, store, usage.Event{RequestID: "a", At: time.Now(), Model: "m"})
+	for index := 0; index < 3; index++ {
+		appendUsage(t, store, usage.Event{At: time.Now(), Status: 200, PromptTokens: 5})
+	}
+	retention, err := store.UsageRetention(ctx, 1, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if retention.Enabled || retention.Count != 3 || retention.Rows != 1 || retention.Oldest.IsZero() {
+		t.Fatalf("disabled accounting hid saved data: %#v", retention)
+	}
 	removed, err := store.ClearUsageEvents(ctx)
-	if err != nil {
-		t.Fatalf("ClearUsageEvents() error = %v", err)
+	if err != nil || removed != 3 {
+		t.Fatalf("ClearUsageEvents() = %d, %v; want three represented requests", removed, err)
 	}
-	if removed != 1 {
-		t.Fatalf("cleared = %d, want 1", removed)
-	}
-	retention, err := store.UsageRetention(ctx, 10, true)
-	if err != nil {
-		t.Fatalf("UsageRetention() error = %v", err)
-	}
-	if retention.Count != 0 {
-		t.Fatalf("retention count = %d, want an empty log", retention.Count)
+	empty := queryUsage(t, store, usage.Filter{})
+	if empty.Requests != 0 || empty.Retention.Rows != 0 || len(empty.Daily) != 0 || !empty.Retention.Oldest.IsZero() {
+		t.Fatalf("cleared counters = %#v", empty)
 	}
 }
 
-func TestUsageSchemaIsIdempotent(t *testing.T) {
-	store := prepareUsageStore(t)
-	if err := store.EnsureUsageSchema(context.Background()); err != nil {
-		t.Fatalf("EnsureUsageSchema() second run error = %v", err)
+const legacyUsageTestDDL = `CREATE TABLE gateway_usage_events (
+	id INTEGER PRIMARY KEY, at TEXT NOT NULL, channel_id TEXT NOT NULL, channel_name TEXT NOT NULL,
+	status INTEGER NOT NULL, prompt_tokens INTEGER NOT NULL, completion_tokens INTEGER NOT NULL, reported INTEGER NOT NULL)`
+
+func TestDailyUsageMigratesLegacyRecordsExactlyOnce(t *testing.T) {
+	usageTestTimezone(t)
+	store := openTestStore(t)
+	ctx := context.Background()
+	if _, err := store.db.Exec(legacyUsageTestDDL); err != nil {
+		t.Fatal(err)
+	}
+	for _, values := range [][]any{
+		{1, "2026-05-01T15:59:59.999999999Z", "a", "Old", 200, 10, 1, 1},
+		{2, "2026-05-02T00:00:00+08:00", "a", "New", 200, 20, 2, 1},
+		{3, "2026-05-01T17:00:00Z", "a", "Newest", 200, 30, 3, 0},
+		{4, "2026-05-02T01:00:00+08:00", "b", "Newest", 502, 0, 0, 0},
+	} {
+		if _, err := store.db.Exec(`INSERT INTO gateway_usage_events VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, values...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := store.EnsureUsageSchema(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.EnsureUsageSchema(ctx); err != nil {
+		t.Fatalf("second migration: %v", err)
+	}
+	summary := queryUsage(t, store, usage.Filter{})
+	if summary.Requests != 4 || summary.Succeeded != 3 || summary.Failed != 1 || summary.TotalTokens != 66 || summary.Reported != 3 || summary.Retention.Rows != 3 || summary.Retention.Days != 2 {
+		t.Fatalf("migration counters = %#v", summary)
+	}
+	if summary.Daily[0].Day != "2026-05-02" || summary.Daily[0].Requests != 3 || summary.Daily[0].Channels[0].Name != "Newest" {
+		t.Fatalf("migration local day or latest label = %#v", summary.Daily)
+	}
+	var legacyExists bool
+	if err := store.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name = 'gateway_usage_events')`).Scan(&legacyExists); err != nil || legacyExists {
+		t.Fatalf("legacy request table remains: exists=%v, error=%v", legacyExists, err)
+	}
+	appendUsage(t, store, usage.Event{At: time.Date(2026, 5, 2, 2, 0, 0, 0, time.Local), ChannelID: "a", ChannelName: "Newest", Status: 200, PromptTokens: 4})
+	after := queryUsage(t, store, usage.Filter{})
+	if after.Requests != 5 || after.TotalTokens != 70 || after.Retention.Rows != 3 {
+		t.Fatalf("new request did not reuse migrated counter: %#v", after)
+	}
+}
+
+func TestDailyUsageMigrationFailureLeavesLegacyRecordsIntact(t *testing.T) {
+	store := openTestStore(t)
+	ctx := context.Background()
+	if _, err := store.db.Exec(legacyUsageTestDDL); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.db.Exec(`INSERT INTO gateway_usage_events VALUES (1, '2026-05-01T12:00:00Z', 'a', 'Alpha', 200, 10, 0, 1), (2, 'invalid', 'a', 'Alpha', 200, 20, 0, 1)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.EnsureUsageSchema(ctx); err == nil {
+		t.Fatal("malformed legacy timestamp must fail migration")
+	}
+	var count int
+	if err := store.db.QueryRow(`SELECT COUNT(*) FROM gateway_usage_events`).Scan(&count); err != nil || count != 2 {
+		t.Fatalf("failed migration modified legacy data: %d, %v", count, err)
+	}
+	if _, err := store.db.Exec(`UPDATE gateway_usage_events SET at = '2026-05-01T13:00:00Z' WHERE id = 2`); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.EnsureUsageSchema(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if summary := queryUsage(t, store, usage.Filter{}); summary.Requests != 2 || summary.TotalTokens != 30 {
+		t.Fatalf("migration retry duplicated or lost counters: %#v", summary)
+	}
+}
+
+func TestDailyUsagePersistsAcrossRestartAndConcurrentWriters(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "daily.db")
+	first := openTestStoreAt(t, path)
+	ctx := context.Background()
+	if err := first.EnsureUsageSchema(ctx); err != nil {
+		t.Fatal(err)
+	}
+	second := openTestStoreAt(t, path)
+	if err := second.EnsureUsageSchema(ctx); err != nil {
+		t.Fatal(err)
+	}
+	at := time.Date(2026, 5, 1, 12, 0, 0, 0, time.Local)
+	var group sync.WaitGroup
+	for index := 0; index < 20; index++ {
+		writer := first
+		if index%2 == 1 {
+			writer = second
+		}
+		group.Add(1)
+		go func(store *SQLiteStore) {
+			defer group.Done()
+			for request := 0; request < 5; request++ {
+				if err := store.AppendUsageEvent(ctx, usage.Event{At: at, ChannelID: "a", ChannelName: "Alpha", Status: 200, PromptTokens: 3, CompletionTokens: 2}, 0); err != nil {
+					t.Errorf("concurrent increment: %v", err)
+				}
+			}
+		}(writer)
+	}
+	group.Wait()
+	if err := first.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := second.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened := openTestStoreAt(t, path)
+	defer reopened.Close()
+	if err := reopened.EnsureUsageSchema(ctx); err != nil {
+		t.Fatal(err)
+	}
+	summary := queryUsage(t, reopened, usage.Filter{})
+	if summary.Requests != 100 || summary.TotalTokens != 500 || summary.Retention.Rows != 1 {
+		t.Fatalf("restart or concurrent increments lost counters: %#v", summary)
 	}
 }

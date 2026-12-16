@@ -1,5 +1,4 @@
-// Package usage reads the token accounting an upstream reports and describes the
-// records the gateway keeps of it.
+// Package usage reads upstream token accounting and describes daily counters.
 //
 // A gateway is the one party that sees every request and every answer, so it is
 // the right place to count what a model actually consumed: the prompt it was
@@ -22,35 +21,17 @@ import (
 	"time"
 )
 
-// Event is one served request as the usage log keeps it. It names the client key
-// and the line by their labels rather than by a credential, so a usage record
-// never carries a secret.
+// Event is a transient observation of one served request. The store adds its
+// counters to a day/channel bucket; it never persists individual events.
 type Event struct {
-	// RequestID is the identity the client was told, which is what ties a usage
-	// record to the request record that explains it.
-	RequestID string
 	// At is when the request started.
 	At time.Time
-	// Path is the endpoint that was called.
-	Path string
-	// Model is the model the client asked for.
-	Model string
-	// ClientIP is the address the request came from.
-	ClientIP string
-	// KeyID and KeyName identify the client key. The credential itself is never
-	// part of a usage record.
-	KeyID   int64
-	KeyName string
 	// ChannelID and ChannelName identify the line that answered, which is how
 	// usage is attributed to an upstream.
 	ChannelID   string
 	ChannelName string
 	// Status is the status the client was answered with.
 	Status int
-	// Stream marks a request whose answer the client read as it arrived.
-	Stream bool
-	// DurationMS is how long the request took end to end.
-	DurationMS int64
 	// PromptTokens and CompletionTokens are what the upstream reported. Zero is
 	// an upstream that answered without stating them, which is not an error: the
 	// request is still counted.
@@ -72,9 +53,9 @@ func (e Event) Failed() bool {
 	return e.Status == 0 || e.Status >= 400
 }
 
-// Breakdown names one grouping of usage — a model, an upstream, or a client key —
-// together with what was counted under it.
+// Breakdown holds the accumulated counters for one channel or calendar day.
 type Breakdown struct {
+	ID               string `json:"id,omitempty"`
 	Name             string `json:"name"`
 	Requests         int64  `json:"requests"`
 	Succeeded        int64  `json:"succeeded"`
@@ -85,27 +66,35 @@ type Breakdown struct {
 	Reported         int64  `json:"reported"`
 }
 
-// Retention describes how far back the log reaches and how much it holds, so a
-// view can say what its numbers cover instead of implying they are complete.
+// Daily holds one calendar day's total and its channel counters.
+type Daily struct {
+	Day string `json:"day"`
+	Breakdown
+	Channels []Breakdown `json:"channels"`
+}
+
+// Retention describes the accumulated history. Buckets are retained until clear.
 type Retention struct {
-	// Enabled is false when the gateway keeps no usage records at all.
+	// Enabled controls new accounting; existing history remains readable.
 	Enabled bool `json:"enabled"`
-	// Keep is the number of records the log holds at most.
+	// Keep is retained for API compatibility and is always zero (no pruning).
 	Keep int64 `json:"keep"`
-	// Count is how many records it holds now.
+	// Count is the number of requests represented by the counters.
 	Count int64 `json:"count"`
-	// Oldest and Newest bound the records it holds, in UTC. They are zero when the
-	// log is empty.
+	Days  int64 `json:"days"`
+	Rows  int64 `json:"rows"`
+	// Oldest and Newest bound observed request times in UTC.
 	Oldest time.Time `json:"oldest,omitempty"`
 	Newest time.Time `json:"newest,omitempty"`
 }
 
 // Summary is the answer to one usage question: the totals over a window, the
-// same numbers grouped by model, upstream, and client key, and what the log can
-// actually vouch for.
+// same numbers grouped by calendar day and channel, and the available history.
 type Summary struct {
 	// Window is the name of the window that was asked for.
 	Window string `json:"window"`
+	// Timezone is the server zone used to assign requests to calendar days.
+	Timezone string `json:"timezone"`
 	// Since and Until bound the window; Until is the moment the answer was built.
 	Since time.Time `json:"since"`
 	Until time.Time `json:"until"`
@@ -121,9 +110,8 @@ type Summary struct {
 	// The difference from Requests is the part of the totals that is unknown
 	// rather than zero.
 	Reported  int64       `json:"reported"`
-	Models    []Breakdown `json:"models"`
+	Daily     []Daily     `json:"daily"`
 	Channels  []Breakdown `json:"channels"`
-	Keys      []Breakdown `json:"keys"`
 	Retention Retention   `json:"retention"`
 }
 
@@ -132,47 +120,40 @@ type Summary struct {
 type Filter struct {
 	Since time.Time
 	Until time.Time
-	// Model keeps one model's requests, compared without case.
-	Model string
-	// KeyID keeps one client key's requests. Zero means every key.
-	KeyID int64
 	// Channel keeps one upstream's requests, matched against the line's name or
 	// its id.
 	Channel string
-	// Limit bounds each breakdown list. Zero means the store's own default.
+	// Limit bounds the channel ranking only. Zero includes every channel.
 	Limit int
 }
 
-// Window names the windows a view offers. They are time spans rather than
-// calendar periods, except for today, which is the operator's own calendar day.
+// Window names calendar periods in the server's local timezone.
 const (
-	WindowToday = "today"
-	Window24h   = "24h"
-	Window7d    = "7d"
-	Window30d   = "30d"
-	WindowAll   = "all"
+	WindowToday     = "today"
+	WindowYesterday = "yesterday"
+	Window24h       = "24h" // Legacy alias for today; hourly detail is not stored.
+	Window7d        = "7d"
+	Window30d       = "30d"
+	WindowAll       = "all"
 )
 
-// ResolveWindow turns a window name into the span it describes, ending at now.
-// An unknown name falls back to the last seven days, which is the span a view
-// shows before an operator picks one.
+// ResolveWindow uses calendar arithmetic so DST does not change the day count.
+// Seven and thirty days include today. An unknown name falls back to seven days.
 func ResolveWindow(name string, now time.Time) (string, time.Time, time.Time) {
+	local := now.Local()
+	year, month, day := local.Date()
+	midnight := time.Date(year, month, day, 0, 0, 0, 0, local.Location())
 	switch strings.ToLower(strings.TrimSpace(name)) {
-	case WindowToday:
-		// Midnight in the operator's own zone: "today" is a question about a local
-		// calendar day, and the console shows times in the local zone too.
-		local := now.Local()
-		year, month, day := local.Date()
-		since := time.Date(year, month, day, 0, 0, 0, 0, local.Location())
-		return WindowToday, since.UTC(), now.UTC()
-	case Window24h:
-		return Window24h, now.Add(-24 * time.Hour).UTC(), now.UTC()
+	case WindowToday, Window24h:
+		return WindowToday, midnight.UTC(), now.UTC()
+	case WindowYesterday:
+		return WindowYesterday, midnight.AddDate(0, 0, -1).UTC(), midnight.UTC()
 	case Window30d:
-		return Window30d, now.Add(-30 * 24 * time.Hour).UTC(), now.UTC()
+		return Window30d, midnight.AddDate(0, 0, -29).UTC(), now.UTC()
 	case WindowAll:
 		return WindowAll, time.Time{}, now.UTC()
 	default:
-		return Window7d, now.Add(-7 * 24 * time.Hour).UTC(), now.UTC()
+		return Window7d, midnight.AddDate(0, 0, -6).UTC(), now.UTC()
 	}
 }
 

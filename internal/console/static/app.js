@@ -185,8 +185,7 @@
     els.requestsLast = $('requests-last');
     els.requestsPageNote = document.querySelector('[data-page-note]');
 
-    // The usage view: one window selector, four totals, and one table per way of
-    // grouping the same records (model, upstream, client key).
+    // Daily totals, channel totals, and the channels that make up each day.
     els.usageWindow = $('usage-window');
     els.usageMeta = document.querySelector('[data-view-panel="usage"] [data-usage-meta]');
     els.usageRetention = document.querySelector('[data-usage-retention]');
@@ -3043,8 +3042,7 @@
 
   /* ===== 用量统计 =====
    *
-   * 用量页只读一份汇总：窗口内每个请求的 token 用量，以及按模型、上游、客户端
-   * 密钥分组后的同一批数字。数字是上游在响应里自报的，网关不估算，所以「请求数」
+   * 用量页只读按天、按渠道累加的汇总。数字是上游在响应里自报的，网关不估算，所以「请求数」
    * 与「已计量」的差就是上游没回 usage 的请求——那是未知，不是零。
    */
 
@@ -3096,7 +3094,7 @@
       return;
     }
     els.trafficMeta.textContent = trafficPeriodLabel(summary.current, summary.period) + ' · ' + summary.timezone;
-    els.trafficCoverage.textContent = '自 ' + formatTimestamp(summary.started_at) + ' 开始累计；此前流量未记录。当前周期持续更新，历史汇总长期保留，不受请求记录和 token 用量的开关、清空或保留条数影响。每 5 秒落盘，正常退出时保存，异常终止可能丢失尚未落盘的数据。';
+    els.trafficCoverage.textContent = '自 ' + formatTimestamp(summary.started_at) + ' 开始累计；此前流量未记录。当前周期持续更新，历史汇总长期保留，不受请求记录和 token 用量的开关或清空影响。每 5 秒落盘，正常退出时保存，异常终止可能丢失尚未落盘的数据。';
     var fields = ['client_inbound_bytes', 'client_outbound_bytes', 'upstream_inbound_bytes',
       'upstream_outbound_bytes', 'inbound_bytes', 'outbound_bytes', 'total_bytes'];
     (summary.history || []).forEach(function (bucket) {
@@ -3146,12 +3144,15 @@
   function usageRetentionText(summary) {
     if (!summary) { return ''; }
     var retention = summary.retention || {};
+    var parts = ['按天、按渠道累计 · 长期保留'];
     if (retention.enabled === false) {
-      return '用量记录已关闭（设置 → 运行策略）';
+      parts.unshift('统计已关闭，已有汇总仍可查看和清空');
     }
-    var parts = ['保留最近 ' + formatCount(retention.keep) + ' 条'];
+    if (retention.days) {
+      parts.push(formatCount(retention.days) + ' 天 · ' + formatCount(retention.rows) + ' 项渠道日汇总');
+    }
     if (retention.count) {
-      parts.push('现有 ' + formatCount(retention.count) + ' 条');
+      parts.push('累计 ' + formatCount(retention.count) + ' 个请求');
     }
     if (retention.oldest) {
       parts.push('最早 ' + formatTimestamp(retention.oldest));
@@ -3175,9 +3176,16 @@
     if (sub !== undefined) { nodes.sub.textContent = sub; }
   }
 
-  /* usageGroupRows draws one grouping of the same records. The three tables share
-   * their shape on purpose: reading "which model cost the most" and "which
-   * upstream cost the most" should not need a different eye. */
+  function usageChannelLabel(entry) {
+    var label = element('span', '');
+    label.appendChild(entry.name && entry.name !== 'unknown'
+      ? element('span', 'mono', String(entry.name))
+      : element('span', 'cell-muted', '未知'));
+    if (entry.id) { label.appendChild(element('span', 'cell-sub mono', String(entry.id))); }
+    return label;
+  }
+
+  /* All tables display the same counters; daily channel rows add their date. */
   function usageGroupRows(name, breakdown) {
     var body = els.usageTables[name];
     if (!body) { return; }
@@ -3186,14 +3194,18 @@
     if (rows.length === 0) {
       var empty = document.createElement('tr');
       var cellNode = element('td', 'cell-muted', '没有数据');
-      cellNode.colSpan = 5;
+      cellNode.colSpan = name === 'daily-channels' ? 6 : 5;
       empty.appendChild(cellNode);
       body.appendChild(empty);
       return;
     }
     rows.forEach(function (entry) {
       var row = document.createElement('tr');
-      cell(row, entry.name && entry.name !== 'unknown' ? element('span', 'mono', String(entry.name)) : element('span', 'cell-muted', '未知'));
+      if (name === 'daily' || name === 'daily-channels') {
+        // A server calendar date must not pass through the browser timezone.
+        cell(row, String(entry.day || '—'), 'mono');
+      }
+      if (name !== 'daily') { cell(row, usageChannelLabel(entry)); }
       cell(row, formatCount(entry.requests), 'num');
       cell(row, formatTokens(entry.prompt_tokens), 'num');
       cell(row, formatTokens(entry.completion_tokens), 'num');
@@ -3223,7 +3235,7 @@
       setUsageStat('completion', '—', 'completion');
       setUsageStat('total', '—', '输入 + 输出');
       els.usageRetention.textContent = state.usage.error ? '' : usageRetentionText(null);
-      ['models', 'channels', 'keys'].forEach(function (name) { usageGroupRows(name, []); });
+      ['daily', 'channels', 'daily-channels'].forEach(function (name) { usageGroupRows(name, []); });
       if (tables) { tables.hidden = true; }
       els.usageEmpty.hidden = false;
       setUsageEmptyText(state.usage.error || '还没有用量数据。');
@@ -3233,6 +3245,7 @@
     var requests = number(summary.requests);
     var measured = number(summary.reported);
     els.usageMeta.textContent = '共 ' + formatCount(requests) + ' 个请求 · 已计量 ' + formatCount(measured) + ' 个';
+    if (summary.timezone) { els.usageMeta.textContent += ' · ' + summary.timezone; }
     els.usageRetention.textContent = usageRetentionText(summary);
     setUsageStat('requests', formatCount(requests),
       '成功 ' + formatCount(summary.succeeded) + ' / 失败 ' + formatCount(summary.failed));
@@ -3244,13 +3257,23 @@
     if (tables) { tables.hidden = !hasRecords; }
     els.usageEmpty.hidden = hasRecords;
     if (!hasRecords) {
-      setUsageEmptyText('这个时间范围还没有用量记录。经过网关的每个请求都会记在这里。');
-      ['models', 'channels', 'keys'].forEach(function (name) { usageGroupRows(name, []); });
+      setUsageEmptyText(summary.retention && summary.retention.enabled === false
+        ? '统计已关闭，这个时间范围没有已有汇总。可在「设置 → 运行策略」中开启用量统计。'
+        : '这个时间范围还没有用量汇总。用量会按天、按渠道累计。');
+      ['daily', 'channels', 'daily-channels'].forEach(function (name) { usageGroupRows(name, []); });
       return;
     }
-    usageGroupRows('models', summary.models);
+    var daily = Array.isArray(summary.daily) ? summary.daily : [];
+    var dailyChannels = [];
+    daily.forEach(function (day) {
+      (Array.isArray(day.channels) ? day.channels : []).forEach(function (channel) {
+        var entry = Object.assign({}, channel, { day: day.day });
+        dailyChannels.push(entry);
+      });
+    });
+    usageGroupRows('daily', daily);
     usageGroupRows('channels', summary.channels);
-    usageGroupRows('keys', summary.keys);
+    usageGroupRows('daily-channels', dailyChannels);
   }
 
   /* ===== 账号探测 =====
@@ -3981,7 +4004,7 @@
   function clearUsageLog() {
     openConfirm({
       title: '清空用量统计',
-      text: '将删除全部 token 用量记录。请求记录与熔断状态不受影响，确认清空？',
+      text: '将删除全部日期、全部渠道的 token 用量汇总，历史累计无法恢复。确认清空？',
       confirmLabel: '清空',
       danger: true,
       run: function () { return remove('/management/usage').then(handleClearedUsage); }
@@ -3991,7 +4014,7 @@
   function handleClearedUsage(result) {
     if (result.ok) {
       var cleared = result.body && typeof result.body.cleared === 'number' ? result.body.cleared : 0;
-      showNotice(cleared > 0 ? '已清空 ' + cleared + ' 条用量记录。' : '用量记录已经是空的。');
+      showNotice(cleared > 0 ? '已清空用量汇总，涉及 ' + formatCount(cleared) + ' 个请求。' : '用量汇总已经是空的。');
       state.usage.summary = null;
       refresh();
       return null;
@@ -5973,7 +5996,7 @@
     },
     usage: {
       title: '用量统计',
-      help: '记录每个请求的 token 用量（上游在响应里自报的输入与输出），「用量」页读的就是它。关闭后不再记账，已有的记录仍可查看和清空；流量大时保留条数决定这个库能回溯多久。'
+      help: '按服务进程时区的自然日、渠道累计上游自报的输入与输出 token，每天总量由各渠道相加得出。同一天、同一渠道只更新累计值，不保存逐条请求用量；汇总长期保留，不按请求条数裁剪。关闭后停止累计，已有汇总仍可在「用量」页查看和清空。'
     },
     traffic_limit: {
       title: '流量限制',
@@ -6012,8 +6035,7 @@
     'gateway.breaker.cooldown_multiplier': { label: '冷却倍数', unit: 'x', help: '每多熔断一次，冷却时间乘以此倍数，直到上限。' },
     'gateway.request_log.enabled': { label: '记录请求', help: '关闭后不再记录任何请求，已有的记录仍然可以在「请求记录」页查看和清空。' },
     'gateway.request_log.keep': { label: '保留条数', unit: 'count', help: '只保留最近的这么多条，更早的记录在写入新记录时被删除。' },
-    'gateway.usage.enabled': { label: '记录用量', help: '关闭后不再统计 token 用量，已有的记录仍然可以在「用量」页查看和清空。' },
-    'gateway.usage.keep': { label: '保留条数', unit: 'count', help: '只保留最近的这么多条用量记录，更早的在写入新记录时被删除。' },
+    'gateway.usage.enabled': { label: '累计用量', help: '按天、按渠道累计 token 用量。关闭后停止累计，已有汇总仍可在「用量」页查看和清空。' },
     'gateway.traffic_limit.monthly_inbound_bytes': { label: '每月入站上限', unit: 'bytes', help: '入站 = 客户端发来 + 上游返回；超过此字节数后暂停公共代理。0 表示不限制。' },
     'gateway.traffic_limit.monthly_outbound_bytes': { label: '每月出站上限', unit: 'bytes', help: '出站 = 发给客户端 + 发给上游；超过此字节数后暂停公共代理。0 表示不限制。' },
     'gateway.traffic_limit.monthly_total_bytes': { label: '每月总流量上限', unit: 'bytes', help: '总流量 = 入站 + 出站；超过此字节数后暂停公共代理。0 表示不限制。' },

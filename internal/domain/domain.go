@@ -57,6 +57,9 @@ type Channel struct {
 	// at the same time. Unlike KeyConcurrency, which is shared by all lines that
 	// present one credential, this allowance belongs to this individual line.
 	ChannelConcurrency int
+	// LineKey identifies the same route and credential slot across console
+	// rewrites that regenerate channel IDs. Empty uses the channel ID.
+	LineKey string
 	// MaxConversationTurns is the upstream-specific preflight limit on user
 	// turns in one request. Zero leaves requests to that upstream unrestricted.
 	MaxConversationTurns int
@@ -769,12 +772,10 @@ var ErrChannelsBusy = ErrConcurrencyBusy
 type ConcurrencyLimiter interface {
 	// Busy reports whether either the line's key or the line itself is at its limit.
 	Busy(channel Channel) bool
-	// Acquire takes one slot in each configured scope, answering the release to call
-	// when the request is over. It answers false when either scope is at its limit,
-	// which is the race the selector cannot close: two attempts may be chosen for
-	// one line between the two calls.
+	// Acquire counts an attempt in both scopes, including unlimited scopes that
+	// may be limited during the attempt. A full scope rejects the whole attempt.
 	Acquire(channel Channel) (release func(), ok bool)
-	// Wake returns a channel that is closed when a slot is handed back. A caller
+	// Wake returns a channel closed on a release or routing change. A caller
 	// takes it before it asks whether a scope is busy, so a release that lands while
 	// it is asking is not missed.
 	Wake() <-chan struct{}

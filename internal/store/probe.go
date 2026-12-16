@@ -15,7 +15,7 @@ import (
 // a request fails on it: which line, which model, when, how long it took, and
 // why it was not healthy.
 //
-// The table is the gateway's own, like gateway_usage_events and
+// The table is the gateway's own, like gateway_usage_daily and
 // gateway_request_log, and is bounded to the newest records so a long-running
 // gateway cannot grow the shared database without limit.
 

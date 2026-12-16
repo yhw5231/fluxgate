@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -78,14 +79,11 @@ func TestProxyRecordsWhatAnAnswerCost(t *testing.T) {
 	if summary.Reported != 1 {
 		t.Fatalf("reported = %d, want the request measured", summary.Reported)
 	}
-	if len(summary.Models) != 1 || summary.Models[0].Name != "gpt-4.1" {
-		t.Fatalf("models = %#v, want the requested model", summary.Models)
-	}
 	if len(summary.Channels) != 1 || summary.Channels[0].Name != "relay" {
 		t.Fatalf("channels = %#v, want the line that answered", summary.Channels)
 	}
-	if len(summary.Keys) != 1 || summary.Keys[0].Name != "内部服务" {
-		t.Fatalf("keys = %#v, want the client key by name", summary.Keys)
+	if len(summary.Daily) != 1 || summary.Daily[0].TotalTokens != 46 || len(summary.Daily[0].Channels) != 1 {
+		t.Fatalf("daily = %#v, want the day total and its channel", summary.Daily)
 	}
 	if summary.Retention.Oldest.IsZero() || !summary.Retention.Enabled {
 		t.Fatalf("retention = %#v", summary.Retention)
@@ -126,20 +124,20 @@ func TestUsageEndpointSumsTheWindowAndReportsRetention(t *testing.T) {
 	ctx := context.Background()
 	at := time.Now().Add(-2 * time.Hour)
 	if err := persistent.AppendUsageEvent(ctx, usage.Event{
-		RequestID: "a", At: at, Model: "gpt-4.1", ChannelID: "line-one", ChannelName: "relay",
-		KeyID: 42, KeyName: "内部服务", Status: 200, PromptTokens: 100, CompletionTokens: 20, Reported: true,
+		At: at, ChannelID: "line-one", ChannelName: "relay",
+		Status: 200, PromptTokens: 100, CompletionTokens: 20, Reported: true,
 	}, 1000); err != nil {
 		t.Fatalf("AppendUsageEvent() error = %v", err)
 	}
 	// A request from before the window must not move the totals.
 	if err := persistent.AppendUsageEvent(ctx, usage.Event{
-		RequestID: "old", At: time.Now().Add(-40 * 24 * time.Hour), Model: "gpt-4.1",
+		At:     time.Now().Add(-40 * 24 * time.Hour),
 		Status: 200, PromptTokens: 900, Reported: true,
 	}, 1000); err != nil {
 		t.Fatalf("AppendUsageEvent() error = %v", err)
 	}
 
-	request := httptest.NewRequest(http.MethodGet, "/management/usage?window=24h", nil)
+	request := httptest.NewRequest(http.MethodGet, "/management/usage?window=7d", nil)
 	request.Header.Set("Authorization", "Bearer management-secret")
 	response := httptest.NewRecorder()
 	server.Handler().ServeHTTP(response, request)
@@ -150,28 +148,88 @@ func TestUsageEndpointSumsTheWindowAndReportsRetention(t *testing.T) {
 	if err := json.Unmarshal(response.Body.Bytes(), &summary); err != nil {
 		t.Fatalf("decode answer: %v", err)
 	}
-	if summary.Window != usage.Window24h {
-		t.Fatalf("window = %q, want %q", summary.Window, usage.Window24h)
+	if summary.Window != usage.Window7d {
+		t.Fatalf("window = %q, want %q", summary.Window, usage.Window7d)
 	}
 	if summary.Requests != 1 || summary.TotalTokens != 120 {
 		t.Fatalf("summary = %#v, want only the record inside the window", summary)
 	}
-	if summary.Retention.Count != 2 || summary.Retention.Keep <= 0 {
+	if summary.Retention.Count != 2 || summary.Retention.Keep != 0 || summary.Retention.Rows != 2 {
 		t.Fatalf("retention = %#v, want the log's own reach", summary.Retention)
 	}
-	if len(summary.Models) != 1 || summary.Models[0].Name != "gpt-4.1" {
-		t.Fatalf("models = %#v", summary.Models)
+	if len(summary.Daily) != 1 || summary.Daily[0].TotalTokens != 120 || summary.Timezone == "" {
+		t.Fatalf("daily = %#v, timezone = %q", summary.Daily, summary.Timezone)
 	}
 }
 
 func TestUsageEndpointRefusesAnUnreadableFilter(t *testing.T) {
 	server, _ := usageServer(t, namedAuthentication("内部服务"))
-	request := httptest.NewRequest(http.MethodGet, "/management/usage?key_id=not-a-number", nil)
+	for _, filter := range []string{"key_id=not-a-number", "key_id=42", "model=gpt-4.1"} {
+		request := httptest.NewRequest(http.MethodGet, "/management/usage?"+filter, nil)
+		request.Header.Set("Authorization", "Bearer management-secret")
+		response := httptest.NewRecorder()
+		server.Handler().ServeHTTP(response, request)
+		if response.Code != http.StatusBadRequest {
+			t.Fatalf("%s status = %d, want 400: %s", filter, response.Code, response.Body.String())
+		}
+	}
+}
+
+func TestUsageEndpointIncludesEveryChannelAndFiltersDailyTotals(t *testing.T) {
+	server, persistent := usageServer(t, namedAuthentication("内部服务"))
+	for index := 0; index < 15; index++ {
+		appendEvent := usage.Event{
+			At: time.Now(), ChannelID: fmt.Sprint(index), ChannelName: fmt.Sprintf("channel-%d", index),
+			Status: 200, PromptTokens: 2, CompletionTokens: 1, Reported: true,
+		}
+		if err := persistent.AppendUsageEvent(context.Background(), appendEvent, 1); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, channel := range []string{"", "channel-3"} {
+		request := httptest.NewRequest(http.MethodGet, "/management/usage?window=today&channel="+channel, nil)
+		request.Header.Set("Authorization", "Bearer management-secret")
+		response := httptest.NewRecorder()
+		server.Handler().ServeHTTP(response, request)
+		var summary usage.Summary
+		if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &summary) != nil {
+			t.Fatalf("usage status = %d: %s", response.Code, response.Body.String())
+		}
+		want := 15
+		if channel != "" {
+			want = 1
+		}
+		if len(summary.Channels) != want || summary.Requests != int64(want) || summary.TotalTokens != int64(want*3) || len(summary.Daily) != 1 || len(summary.Daily[0].Channels) != want {
+			t.Fatalf("channel %q: %#v", channel, summary)
+		}
+	}
+}
+
+func TestUsageEndpointReadsAndClearsHistoryWhileDisabled(t *testing.T) {
+	server, persistent := usageServer(t, namedAuthentication("内部服务"))
+	if err := persistent.AppendUsageEvent(context.Background(), usage.Event{At: time.Now(), Status: 200, PromptTokens: 7}, 0); err != nil {
+		t.Fatal(err)
+	}
+	disabled := policy.Default()
+	disabled.Usage.Enabled = false
+	server.PolicyDefaults = disabled
+	request := httptest.NewRequest(http.MethodGet, "/management/usage?window=all", nil)
 	request.Header.Set("Authorization", "Bearer management-secret")
 	response := httptest.NewRecorder()
 	server.Handler().ServeHTTP(response, request)
-	if response.Code != http.StatusBadRequest {
-		t.Fatalf("status = %d, want 400: %s", response.Code, response.Body.String())
+	var summary usage.Summary
+	if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &summary) != nil {
+		t.Fatalf("usage status = %d: %s", response.Code, response.Body.String())
+	}
+	if summary.Retention.Enabled || summary.Retention.Count != 1 || summary.TotalTokens != 7 {
+		t.Fatalf("disabled history = %#v", summary)
+	}
+	request = httptest.NewRequest(http.MethodDelete, "/management/usage", nil)
+	request.Header.Set("Authorization", "Bearer management-secret")
+	response = httptest.NewRecorder()
+	server.Handler().ServeHTTP(response, request)
+	if response.Code != http.StatusOK || storedUsage(t, persistent).Requests != 0 {
+		t.Fatalf("clear disabled usage status = %d: %s", response.Code, response.Body.String())
 	}
 }
 
@@ -199,7 +257,7 @@ func TestUsageEndpointReportsAGatewayWithoutALog(t *testing.T) {
 func TestUsageLogCanBeClearedFromTheConsole(t *testing.T) {
 	server, persistent := usageServer(t, namedAuthentication("内部服务"))
 	if err := persistent.AppendUsageEvent(context.Background(), usage.Event{
-		RequestID: "a", At: time.Now(), Model: "gpt-4.1", PromptTokens: 3, Reported: true,
+		At: time.Now(), PromptTokens: 3, Reported: true,
 	}, 1000); err != nil {
 		t.Fatalf("AppendUsageEvent() error = %v", err)
 	}

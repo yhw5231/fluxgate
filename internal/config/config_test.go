@@ -57,8 +57,8 @@ func TestDefaultProductionSettings(t *testing.T) {
 		t.Fatalf("unexpected breaker defaults: %#v", cfg.Breaker)
 	}
 	// Token accounting is what turns a served request into a cost, so it is on by
-	// default and bounded.
-	if !cfg.Usage.Enabled || cfg.Usage.Keep <= 0 {
+	// default.
+	if !cfg.Usage.Enabled {
 		t.Fatalf("unexpected usage defaults: %#v", cfg.Usage)
 	}
 	// Probing is on by default too: a restart is when nobody knows which
@@ -155,19 +155,19 @@ func TestLoadRejectsInconsistentBounds(t *testing.T) {
 // console can switch it off, and the environment decides where it starts.
 func TestUsagePolicyFollowsTheEnvironment(t *testing.T) {
 	t.Setenv("FLUXGATE_USAGE_LOG_ENABLED", "false")
-	t.Setenv("FLUXGATE_USAGE_LOG_KEEP", "250")
+	t.Setenv("FLUXGATE_USAGE_LOG_KEEP", "obsolete-value")
 	cfg, err := Load()
 	if err != nil {
 		t.Fatalf("Load() error = %v", err)
 	}
-	if cfg.Usage.Enabled || cfg.Usage.Keep != 250 {
+	if cfg.Usage.Enabled {
 		t.Fatalf("cfg.Usage = %#v, want the environment overrides", cfg.Usage)
 	}
 	// The policy the gateway installs has to carry the same value; a config that
 	// keeps it only in its own struct would leave the server recording with the
 	// zero policy.
 	applied := cfg.Policy()
-	if applied.Usage.Enabled || applied.Usage.Keep != 250 {
+	if applied.Usage.Enabled {
 		t.Fatalf("Policy().Usage = %#v, want the environment overrides", applied.Usage)
 	}
 }

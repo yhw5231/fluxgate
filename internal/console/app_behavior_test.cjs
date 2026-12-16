@@ -86,6 +86,7 @@ function loadConsole() {
     openUpstreamHelp,closeUpstreamHelp,upstreamHelpKeydown,renderUpstreamHelp,renderBreakers,
     duplicateUpstream,copyUpstream,nextCopyName,openConfirm,closeConfirm,runConfirm,
     bindRequestPager,renderRequestPager,requestPages,requestsQuery,goToRequestPage,applyRequestLog,requestStatusBadge,
+    renderUsage,usageRetentionText,clearUsageLog,handleClearedUsage,
     stubEffects(effects){showNotice=effects.notice;showBanner=effects.banner;showAuth=effects.auth;refresh=effects.refresh;}};
     if (document.readyState === 'loading')`);
   vm.runInNewContext(instrumented, context, { filename: 'app.js' });
@@ -770,6 +771,66 @@ async function testUpstreamDuplicate() {
   ui.closeConfirm();
 }
 
+function testDailyUsage() {
+  const { ui, document, effects, Node } = loadConsole();
+  ui.els.usageWindow = new Node('select');
+  ui.els.usageMeta = new Node('span');
+  ui.els.usageRetention = new Node('span');
+  ui.els.usageEmpty = new Node('div');
+  const emptyText = new Node('p');
+  ui.els.usageEmpty.querySelector = () => emptyText;
+  ui.els.usageStats = {};
+  ui.els.usageTables = { daily: new Node('tbody'), channels: new Node('tbody'), 'daily-channels': new Node('tbody') };
+  const groups = new Node('div');
+  document.querySelector = selector => selector.includes('.usage-groups') ? groups : null;
+  const alpha = { id: 'a', name: '同名渠道', requests: 2, prompt_tokens: 10, completion_tokens: 3, total_tokens: 13 };
+  const beta = { id: 'b', name: '同名渠道', requests: 1, prompt_tokens: 4, completion_tokens: 2, total_tokens: 6 };
+  ui.state.usage.window = '7d';
+  ui.state.usage.summary = {
+    requests: 3, succeeded: 3, failed: 0, reported: 3, prompt_tokens: 14, completion_tokens: 5, total_tokens: 19,
+    timezone: 'Asia/Shanghai', channels: [alpha, beta],
+    daily: [
+      { day: '2026-12-16', requests: 2, prompt_tokens: 10, completion_tokens: 3, total_tokens: 13, channels: [alpha] },
+      { day: '2026-12-15', requests: 1, prompt_tokens: 4, completion_tokens: 2, total_tokens: 6, channels: [beta] }
+    ],
+    retention: { enabled: false, days: 2, rows: 2, count: 3, oldest: '2026-12-15T00:00:00+08:00' }
+  };
+  ui.renderUsage();
+  assert.equal(groups.hidden, false, 'disabling recording still displays historical aggregates');
+  assert.equal(ui.els.usageEmpty.hidden, true);
+  assert.equal(ui.els.usageMeta.textContent.includes('Asia/Shanghai'), true);
+  assert.match(ui.els.usageRetention.textContent, /统计已关闭，已有汇总仍可查看和清空/);
+  assert.match(ui.els.usageRetention.textContent, /2 天 · 2 项渠道日汇总/);
+  assert.match(ui.els.usageRetention.textContent, /累计 3 个请求/);
+  assert.doesNotMatch(ui.els.usageRetention.textContent, /保留最近|undefined/);
+  assert.equal(ui.els.usageTables.daily.children.length, 2);
+  assert.equal(ui.els.usageTables.daily.children[0].children[0].textContent, '2026-12-16', 'server date is rendered literally');
+  assert.equal(ui.els.usageTables.channels.children.length, 2, 'channels with matching names retain separate identities');
+  assert.match(ui.els.usageTables.channels.children[0].children[0].textContent, /同名渠道a/);
+  assert.match(ui.els.usageTables.channels.children[1].children[0].textContent, /同名渠道b/);
+  const details = ui.els.usageTables['daily-channels'];
+  assert.equal(details.children.length, 2);
+  assert.equal(details.children[0].children.length, 6);
+  assert.equal(details.children[1].children[0].textContent, '2026-12-15');
+  assert.match(details.children[1].children[1].textContent, /同名渠道b/);
+  assert.equal(ui.state.usage.summary.daily[0].channels[0].day, undefined, 'rendering does not mutate the API response');
+
+  ui.state.usage.summary = { requests: 0, reported: 0, retention: { enabled: false } };
+  ui.renderUsage();
+  assert.equal(groups.hidden, true);
+  assert.equal(ui.els.usageEmpty.hidden, false);
+  assert.match(emptyText.textContent, /统计已关闭/);
+  assert.equal(details.children[0].children[0].colSpan, 6);
+
+  ui.clearUsageLog();
+  assert.match(ui.els.confirmText.textContent, /全部日期、全部渠道/);
+  assert.match(ui.els.confirmText.textContent, /历史累计无法恢复/);
+  ui.closeConfirm();
+  ui.handleClearedUsage({ ok: true, body: { cleared: 3 } });
+  assert.match(effects.notices.at(-1), /已清空用量汇总，涉及 3 个请求/);
+  assert.equal(effects.refreshes, 1);
+}
+
 (async () => {
   const { ui } = loadConsole();
   assert.match(ui.probeScheduleText({enabled: false, startup: true, idle_seconds: 60, concurrency: 4}), /自动探测已关闭/);
@@ -797,5 +858,6 @@ async function testUpstreamDuplicate() {
   testBreakerHistory();
   await testModelCooldownReset();
   testBreakerTable();
-  console.log('console behavior tests passed (client versions, probes, upstream copy, help/editor, model picker, request pager/status, breaker table, breaker history)');
+  testDailyUsage();
+  console.log('console behavior tests passed (client versions, probes, upstream copy, help/editor, model picker, request pager/status, breaker table, breaker history, daily usage)');
 })().catch(error => { console.error(error); process.exitCode = 1; });

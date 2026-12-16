@@ -52,6 +52,32 @@ func TestHandlerServesIndexAndAssets(t *testing.T) {
 	}
 }
 
+func TestUsageViewOffersDailyAggregates(t *testing.T) {
+	page := consoleAsset(t, "/console/")
+	start := strings.Index(page, `data-view-panel="usage"`)
+	if start < 0 {
+		t.Fatal("usage panel is missing")
+	}
+	end := strings.Index(page[start:], "</main>")
+	if end < 0 {
+		t.Fatal("usage panel is incomplete")
+	}
+	panel := page[start : start+end]
+	for _, expected := range []string{`value="today"`, `value="yesterday"`, `value="7d"`, `value="30d"`, `value="all"`, `data-usage-table="daily"`, `data-usage-table="channels"`, `data-usage-table="daily-channels"`, "服务进程时区", "不保存逐条请求用量"} {
+		if !strings.Contains(panel, expected) {
+			t.Errorf("usage panel is missing %q", expected)
+		}
+	}
+	for _, obsolete := range []string{`value="24h"`, `data-usage-table="models"`, `data-usage-table="keys"`} {
+		if strings.Contains(panel, obsolete) {
+			t.Errorf("usage panel still offers %q", obsolete)
+		}
+	}
+	if strings.Contains(consoleScript(t), "gateway.usage.keep") {
+		t.Error("usage policy still offers request record retention")
+	}
+}
+
 func TestHandlerSendsHardeningHeaders(t *testing.T) {
 	request := httptest.NewRequest(http.MethodGet, "/console/", nil)
 	response := httptest.NewRecorder()
