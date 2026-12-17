@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -264,8 +265,16 @@ func (s *Server) RecordProbeRun(result probe.Result) {
 		StatusCode:  result.Status,
 		StartedAt:   result.At,
 		DurationMS:  result.LatencyMS,
+		Diagnostics: result.Diagnostics,
 	}
-	if result.Status == 0 {
+	if result.Diagnostics != nil {
+		if response := result.Diagnostics.Response; response != nil {
+			attempt.Response = response.Body
+		}
+		if !result.OK {
+			attempt.Error = result.Detail
+		}
+	} else if result.Status == 0 {
 		// The upstream never answered, so there is no body to quote: the transport
 		// error is the whole explanation.
 		attempt.Error = result.Detail
@@ -282,6 +291,17 @@ func (s *Server) RecordProbeRun(result probe.Result) {
 		DurationMS: result.LatencyMS,
 		Attempts:   []domain.AttemptTrace{attempt},
 		Source:     domain.RequestSourceProbe,
+	}
+	if result.Diagnostics != nil && result.Diagnostics.Request != nil {
+		request := result.Diagnostics.Request
+		var payload struct {
+			Stream bool `json:"stream"`
+		}
+		_ = json.Unmarshal([]byte(request.Body), &payload)
+		record.Stream = payload.Stream
+		if target, err := url.Parse(request.URL); err == nil {
+			record.ReasoningEffort = requestReasoningEffort(target.Path, []byte(request.Body))
+		}
 	}
 	if !result.OK {
 		record.ErrorCode = result.Reason

@@ -184,7 +184,7 @@ func TestProbeAsksInTheProtocolTheLineSpeaks(t *testing.T) {
 	}
 }
 
-func TestProbeReportsAWrongAnswer(t *testing.T) {
+func TestProbeAcceptsANormalResponseWithADifferentAnswer(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		answer, _ := questionAnswer(promptOfBody(body))
@@ -195,11 +195,11 @@ func TestProbeReportsAWrongAnswer(t *testing.T) {
 	defer server.Close()
 
 	result := (&Prober{Client: server.Client()}).Probe(context.Background(), lineFor(server), KindManual)
-	if result.OK {
-		t.Fatalf("result = %#v, want a wrong answer reported", result)
+	if !result.OK {
+		t.Fatalf("result = %#v, want a healthy line regardless of arithmetic", result)
 	}
-	if result.Reason != ReasonWrongAnswer {
-		t.Fatalf("reason = %q, want %q", result.Reason, ReasonWrongAnswer)
+	if result.Reason != ReasonOK {
+		t.Fatalf("reason = %q, want %q", result.Reason, ReasonOK)
 	}
 }
 
@@ -396,7 +396,7 @@ func TestProbePresentsTheFingerprintAndCredential(t *testing.T) {
 	}
 }
 
-func TestProbeRejectsAnUnverifiableAnswer(t *testing.T) {
+func TestProbeAcceptsANormalResponseWithoutAssistantText(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		// A served request whose reply carries no text at all (a tool call, say).
@@ -405,8 +405,11 @@ func TestProbeRejectsAnUnverifiableAnswer(t *testing.T) {
 	defer server.Close()
 
 	result := (&Prober{Client: server.Client()}).Probe(context.Background(), lineFor(server), KindManual)
-	if result.OK {
-		t.Fatalf("result = %#v, want a missing answer reported", result)
+	if !result.OK || result.Reason != ReasonOK {
+		t.Fatalf("result = %#v, want a normal response to mark the line healthy", result)
+	}
+	if result.Diagnostics == nil || result.Diagnostics.AnswerFound {
+		t.Fatal("diagnostics invented assistant text")
 	}
 }
 

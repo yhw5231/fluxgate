@@ -3464,9 +3464,16 @@
     els.probesEmpty.hidden = true;
 
     runs.forEach(function (run) {
+      var key = String(run.at) + '|' + run.channel_id + '|' + run.kind;
+      var expanded = isExpanded('probes', key);
       var row = document.createElement('tr');
+      row.className = 'row-expandable' + (expanded ? ' is-expanded' : '');
+      row.setAttribute('data-toggle-group', 'probes');
+      row.setAttribute('data-toggle-key', key);
 
-      var timeCell = element('td', 'mono', formatClock(run.at));
+      var timeCell = element('td', 'mono toggle-cell');
+      timeCell.appendChild(expandCaret(expanded, run.model));
+      timeCell.appendChild(document.createTextNode(formatClock(run.at)));
       timeCell.title = formatTimestamp(run.at);
       row.appendChild(timeCell);
 
@@ -3476,12 +3483,11 @@
       cell(row, probeBadge(run));
       cell(row, run.status ? String(run.status) : '—', 'num');
       cell(row, formatMilliseconds(run.latency_ms), 'num');
-      var detail = element('span', 'cell-muted', text(run.detail, '—'));
+      var detail = element('span', 'cell-muted request-note', text(run.detail, '—'));
       if (run.detail) { detail.title = run.detail; }
       cell(row, detail);
 
-      var actions = document.createElement('td');
-      actions.className = 'actions';
+      var actions = expandActionCell('probes', key, expanded, renderProbes);
       var button = busyButton('btn btn-ghost btn-small', '再探测');
       button.type = 'button';
       button.setAttribute('data-probe-channel', run.channel_id || '');
@@ -3491,7 +3497,88 @@
       row.appendChild(actions);
 
       els.probesBody.appendChild(row);
+      if (expanded) {
+        els.probesBody.appendChild(detailRow(9, probeDetail(run)));
+      }
     });
+  }
+
+  function probeDiagnosticSections(diagnostics, detail) {
+    var sections = [];
+    if (detail || (diagnostics && diagnostics.error)) {
+      sections.push(['完整错误信息', detail || diagnostics.error]);
+    }
+    if (detail && diagnostics && diagnostics.error && detail !== diagnostics.error) {
+      sections.push(['底层错误信息', diagnostics.error]);
+    }
+    if (!diagnostics) {
+      sections.push(['原始数据', '这条历史记录未保存原始请求和响应；重新探测后可查看完整数据。']);
+      return sections;
+    }
+    sections.push(['接口协议', diagnostics.api || '—']);
+    sections.push(['客户端指纹', diagnostics.client_profile || '未指定']);
+    sections.push(['探测题目', diagnostics.question || '']);
+    sections.push(['参考答案（不影响线路状态）', diagnostics.expected_answer || '']);
+    sections.push(['提取的助手答案', diagnostics.answer_found ? diagnostics.answer : '未提取到完整助手答案']);
+    var sent = diagnostics.request;
+    if (sent) {
+      sections.push(['请求', sent.method + ' ' + sent.url + '\nHost: ' + sent.host + '\nContent-Length: ' + sent.content_length]);
+      sections.push(['请求头（鉴权信息已脱敏）', JSON.stringify(sent.headers || {}, null, 2)]);
+      sections.push(['请求体（原文）', sent.body]);
+    } else {
+      sections.push(['请求', '请求尚未构建完成，详见错误信息。']);
+    }
+    var received = diagnostics.response;
+    if (received) {
+      sections.push(['响应状态', (received.protocol || 'HTTP') + ' ' + received.status + ' · 已接收 ' + received.body_bytes + ' 字节']);
+      sections.push(['响应头（鉴权信息已脱敏）', JSON.stringify(received.headers || {}, null, 2)]);
+      if (received.trailers && Object.keys(received.trailers).length) {
+        sections.push(['响应尾部头', JSON.stringify(received.trailers, null, 2)]);
+      }
+      if (received.read_error) { sections.push(['响应读取错误', received.read_error]); }
+      if (received.body_truncated) { sections.push(['响应完整性', '已达到配置的读取上限；以下保留全部已接收数据，响应未完整读取。']); }
+      sections.push(['响应体（原文）', received.body]);
+      if (received.body_base64) { sections.push(['响应原始字节（Base64）', received.body_base64]); }
+    } else {
+      sections.push(['响应', '未收到上游响应。']);
+    }
+    return sections;
+  }
+
+  function probeDiagnosticsDetail(diagnostics, detail) {
+    var wrapper = element('div', 'probe-diagnostics');
+    probeDiagnosticSections(diagnostics, detail).forEach(function (section) {
+      var block = element('div', 'probe-diagnostic-block');
+      block.appendChild(element('span', 'cell-strong', section[0]));
+      block.appendChild(copyCellButton(section[1], '复制' + section[0]));
+      block.appendChild(element('pre', 'mono probe-payload', section[1]));
+      wrapper.appendChild(block);
+    });
+    return wrapper;
+  }
+
+  function probeDiagnosticsText(diagnostics, detail) {
+    return probeDiagnosticSections(diagnostics, detail).map(function (section) {
+      return section[0] + ':\n' + section[1];
+    }).join('\n\n');
+  }
+
+  function probeDetail(run) {
+    var wrapper = element('div', 'detail-panel');
+    var facts = element('div', 'detail-facts');
+    facts.appendChild(detailFact('线路', text(run.channel_name, run.channel_id)));
+    facts.appendChild(detailFact('模型', text(run.model)));
+    facts.appendChild(detailFact('结果', PROBE_REASON_LABELS[run.reason] || run.reason));
+    var full = '时间: ' + formatTimestamp(run.at) + '\n线路: ' + text(run.channel_name, run.channel_id) +
+      '\n模型: ' + text(run.model) + '\n结果: ' + (PROBE_REASON_LABELS[run.reason] || run.reason) +
+      '\n触发: ' + (PROBE_KIND_LABELS[run.kind] || run.kind) + '\n状态: ' + number(run.status) +
+      '\n耗时: ' + formatMilliseconds(run.latency_ms) + '\n\n' + probeDiagnosticsText(run.diagnostics, run.detail);
+    var copy = copyCellButton(full, '复制完整探测详情');
+    copy.textContent = '复制详情';
+    facts.appendChild(copy);
+    wrapper.appendChild(facts);
+    wrapper.appendChild(probeDiagnosticsDetail(run.diagnostics, run.detail));
+    return wrapper;
   }
 
   /* Both pages share the background sweep; never promise inline upstream results. */
@@ -4196,6 +4283,11 @@
     facts.appendChild(copy);
     wrapper.appendChild(facts);
     wrapper.appendChild(requestAttemptTable(record.attempts || []));
+    (record.attempts || []).forEach(function (attempt) {
+      if (attempt.diagnostics) {
+        wrapper.appendChild(probeDiagnosticsDetail(attempt.diagnostics, attempt.error));
+      }
+    });
     return wrapper;
   }
 
@@ -4230,6 +4322,7 @@
         if (response !== '') { lines.push('    上游返回: ' + response); }
         var failure = String(attempt.error || '').trim();
         if (failure !== '') { lines.push('    错误: ' + failure); }
+        if (attempt.diagnostics) { lines.push(probeDiagnosticsText(attempt.diagnostics, attempt.error)); }
       });
     }
     writeClipboard(lines.join('\n'), function (copied) {
@@ -4340,6 +4433,10 @@
       var node = element('span', 'mono request-response', response);
       td.appendChild(node);
       td.appendChild(copyCellButton(response, '复制上游返回'));
+      if (attempt.error) {
+        td.appendChild(element('p', 'cell-muted request-response', attempt.error));
+        td.appendChild(copyCellButton(attempt.error, '复制错误'));
+      }
       if (response.indexOf('client_not_allowed') !== -1) {
         td.appendChild(element('p', 'detail-note', '请核对上游允许的客户端和交互方式。在「设置 → 客户端指纹」查看发布版本，升级实际客户端并检查是否有请求头覆盖其版本。'));
       }
@@ -4468,6 +4565,7 @@
     toggleGroupRow(els.upstreamsBody, 'upstreams', renderManagement);
     toggleGroupRow(els.requestsBody, 'requests', renderRequests);
     toggleGroupRow(els.profilesBody, 'profiles', renderProfiles);
+    toggleGroupRow(els.probesBody, 'probes', renderProbes);
   }
 
   /* toggleGroupRow makes a whole row a toggle for its own detail, so an operator

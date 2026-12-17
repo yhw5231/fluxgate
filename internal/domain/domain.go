@@ -620,16 +620,17 @@ type Attempt struct {
 // the beginning of the upstream's own body when the attempt failed, because that
 // text is what explains the failure.
 type AttemptTrace struct {
-	Number      int       `json:"number"`
-	ChannelID   string    `json:"channel_id"`
-	ChannelName string    `json:"channel_name"`
-	Model       string    `json:"model"`
-	StatusCode  int       `json:"status,omitempty"`
-	Error       string    `json:"error,omitempty"`
-	Retryable   bool      `json:"retryable,omitempty"`
-	StartedAt   time.Time `json:"started_at"`
-	DurationMS  int64     `json:"duration_ms"`
-	Response    string    `json:"response,omitempty"`
+	Number      int               `json:"number"`
+	ChannelID   string            `json:"channel_id"`
+	ChannelName string            `json:"channel_name"`
+	Model       string            `json:"model"`
+	StatusCode  int               `json:"status,omitempty"`
+	Error       string            `json:"error,omitempty"`
+	Retryable   bool              `json:"retryable,omitempty"`
+	StartedAt   time.Time         `json:"started_at"`
+	DurationMS  int64             `json:"duration_ms"`
+	Response    string            `json:"response,omitempty"`
+	Diagnostics *ProbeDiagnostics `json:"diagnostics,omitempty"`
 }
 
 // RequestTrace is what became of one downstream request: every upstream attempt
@@ -715,7 +716,7 @@ type RequestRecord struct {
 
 // Failed reports whether the request ended with a status other than 200. A
 // record that carries an error code is a failure too, even when the status alone
-// would not say so: a probe whose upstream answered 200 with the wrong result is
+// would not say so: a probe whose upstream answered 200 with an error payload is
 // exactly that case.
 func (r RequestRecord) Failed() bool {
 	return r.Status != 200 || strings.TrimSpace(r.ErrorCode) != ""

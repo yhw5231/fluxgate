@@ -483,11 +483,12 @@
             <span class="panel-meta" data-probes-meta></span>
           </div>
         </header>
-        <p class="panel-help">网关用线路自己的密钥问一道随机四则运算题，按上游的回答判断账号还能不能用：<strong>能回答</strong>说明账号可达，<strong>答对</strong>说明账号可用。三类时机：重启后核对全部线路（启动探测）、线路连续无调用超过间隔（空闲探测）、线路从冷却中被放出来（恢复探测）；也可以在上面手动触发。探测只记录事实，不会改变熔断状态——把线路恢复上线的仍然是冷却到期或「概览」页的恢复操作。每次探测也会写进「请求记录」，和客户端请求放在一起看得到。</p>
+        <p class="panel-help">网关用线路自己的密钥发起一次模型请求：<strong>正常响应且没有报错就认为线路正常</strong>，回答内容和算术结果不影响线路状态。三类时机：重启后核对全部线路（启动探测）、线路连续无调用超过间隔（空闲探测）、线路从冷却中被放出来（恢复探测）；也可以在上面手动触发。探测只记录事实，不会改变熔断状态——把线路恢复上线的仍然是冷却到期或「概览」页的恢复操作。每次探测也会写进「请求记录」，和客户端请求放在一起看得到。</p>
         <div class="panel-toolbar">
           <span class="panel-note" data-probes-retention></span>
           <button id="probes-clear" class="btn btn-ghost btn-small" type="button">清空记录</button>
         </div>
+        <p class="panel-help">展开每条探测可查看题目、参考答案、提取的助手答案、完整请求与响应，以及完整错误信息，并可复制详情。请求头和响应头中的鉴权信息已脱敏；历史记录没有保存的原始数据无法补回。</p>
         <div class="table-wrap">
           <table class="data-table" data-probes-table>
             <thead>

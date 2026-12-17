@@ -27,7 +27,7 @@ func matchAnswer(body []byte, want int64) (string, bool) {
 			return "", true
 		}
 	}
-	return fmt.Sprintf("the answer %q does not contain %d", truncate(answer, 128), want), false
+	return fmt.Sprintf("the assistant answer %q does not match the expected value %d", answer, want), false
 }
 
 func extractAnswer(body []byte) (string, bool) {
@@ -36,12 +36,22 @@ func extractAnswer(body []byte) (string, bool) {
 }
 
 func readAnswer(body []byte) (string, bool, error) {
+	return readAnswerFor(body, false)
+}
+
+// readHealthAnswer accepts normal model termination (including output limits).
+// Account health only depends on upstream/protocol errors, not answer quality.
+func readHealthAnswer(body []byte) (string, bool, error) {
+	return readAnswerFor(body, true)
+}
+
+func readAnswerFor(body []byte, healthCheck bool) (string, bool, error) {
 	trimmed := bytes.TrimSpace(body)
 	if len(trimmed) == 0 {
 		return "", false, nil
 	}
 	if isAnswerStream(trimmed) {
-		return answerInStream(string(trimmed))
+		return answerInStream(string(trimmed), healthCheck)
 	}
 	if !json.Valid(trimmed) {
 		// A malformed JSON document is not a provider's plain-text answer.
@@ -50,15 +60,15 @@ func readAnswer(body []byte) (string, bool, error) {
 		}
 		return string(trimmed), true, nil
 	}
-	return readJSONAnswer(trimmed, 0)
+	return readJSONAnswer(trimmed, 0, healthCheck)
 }
 
 func answerInJSON(raw []byte) (string, bool) {
-	answer, found, err := readJSONAnswer(raw, 0)
+	answer, found, err := readJSONAnswer(raw, 0, false)
 	return answer, found && err == nil
 }
 
-func readJSONAnswer(raw []byte, depth int) (string, bool, error) {
+func readJSONAnswer(raw []byte, depth int, healthCheck bool) (string, bool, error) {
 	if depth > 8 {
 		return "", false, errors.New("the upstream answer has too many data envelopes")
 	}
@@ -81,13 +91,13 @@ func readJSONAnswer(raw []byte, depth int) (string, bool, error) {
 	if json.Unmarshal(trimmed, &object) != nil || object == nil {
 		return "", false, nil
 	}
-	if err := answerError(object); err != nil {
+	if err := answerError(object, healthCheck); err != nil {
 		return "", false, err
 	}
-	if status := rawString(object["status"]); status == "in_progress" || status == "queued" {
+	if status := rawString(object["status"]); !healthCheck && (status == "in_progress" || status == "queued") {
 		return "", false, fmt.Errorf("the upstream response is still %s", status)
 	}
-	if rawString(object["stop_reason"]) == "max_tokens" {
+	if !healthCheck && rawString(object["stop_reason"]) == "max_tokens" {
 		return "", false, errors.New("the upstream answer reached its output limit")
 	}
 	var choices []struct {
@@ -100,7 +110,11 @@ func readJSONAnswer(raw []byte, depth int) (string, bool, error) {
 	}
 	if json.Unmarshal(object["choices"], &choices) == nil && len(choices) > 0 {
 		choice := choices[0]
-		if choice.FinishReason == "length" || choice.FinishReason == "content_filter" {
+		switch choice.FinishReason {
+		case "error", "failed", "cancelled", "canceled":
+			return "", false, fmt.Errorf("the upstream answer ended with %s", choice.FinishReason)
+		}
+		if !healthCheck && (choice.FinishReason == "length" || choice.FinishReason == "content_filter") {
 			return "", false, fmt.Errorf("the upstream answer ended with %s", choice.FinishReason)
 		}
 		if choice.Message.Role == "" || choice.Message.Role == "assistant" {
@@ -125,7 +139,7 @@ func readJSONAnswer(raw []byte, depth int) (string, bool, error) {
 		var texts []string
 		for _, item := range output {
 			if (item.Type == "" || item.Type == "message") && (item.Role == "" || item.Role == "assistant") {
-				if item.Status != "" && item.Status != "completed" {
+				if item.Status != "" && item.Status != "completed" && !(healthCheck && (item.Status == "incomplete" || item.Status == "in_progress" || item.Status == "queued")) {
 					return "", false, fmt.Errorf("the upstream assistant message is %s", item.Status)
 				}
 				if text := answerContent(item.Content); text != "" {
@@ -143,7 +157,7 @@ func readJSONAnswer(raw []byte, depth int) (string, bool, error) {
 		}
 	}
 	if data := object["data"]; len(data) > 0 && !bytes.Equal(bytes.TrimSpace(data), []byte("null")) {
-		return readJSONAnswer(data, depth+1)
+		return readJSONAnswer(data, depth+1, healthCheck)
 	}
 	return "", false, nil
 }
@@ -183,7 +197,7 @@ func answerContent(raw json.RawMessage) string {
 	return strings.Join(texts, "\n")
 }
 
-func answerError(object map[string]json.RawMessage) error {
+func answerError(object map[string]json.RawMessage, healthCheck bool) error {
 	if raw := bytes.TrimSpace(object["error"]); len(raw) > 0 && !bytes.Equal(raw, []byte("null")) {
 		message := rawString(raw)
 		if message == "" {
@@ -196,11 +210,15 @@ func answerError(object map[string]json.RawMessage) error {
 		if strings.TrimSpace(message) == "" {
 			message = string(raw)
 		}
-		return fmt.Errorf("the upstream returned an error: %s", truncate(strings.TrimSpace(message), 256))
+		return fmt.Errorf("the upstream returned an error: %s", strings.TrimSpace(message))
 	}
 	for _, field := range []string{"status", "type"} {
 		switch value := rawString(object[field]); value {
-		case "failed", "incomplete", "cancelled", "canceled", "error", "response.failed", "response.incomplete", "response.error", "response.cancelled", "response.canceled":
+		case "incomplete", "response.incomplete":
+			if !healthCheck {
+				return fmt.Errorf("the upstream response ended with %s", value)
+			}
+		case "failed", "cancelled", "canceled", "error", "response.failed", "response.error", "response.cancelled", "response.canceled":
 			return fmt.Errorf("the upstream response ended with %s", value)
 		}
 	}
@@ -220,7 +238,7 @@ func isAnswerStream(body []byte) bool {
 // answerInStream assembles text deltas before checking arithmetic. A text block
 // finishing does not mean the request succeeded: the protocol's final event is
 // required, and a later error overrides any text already received.
-func answerInStream(body string) (string, bool, error) {
+func answerInStream(body string, healthCheck bool) (string, bool, error) {
 	body = strings.ReplaceAll(strings.ReplaceAll(body, "\r\n", "\n"), "\r", "\n")
 	type textBlock struct{ key, text string }
 	var blocks []textBlock
@@ -243,8 +261,8 @@ func answerInStream(body string) (string, bool, error) {
 	consume := func() error {
 		name, payload := eventName, strings.Join(data, "\n")
 		eventName, data = "", nil
-		if name == "error" || name == "response.failed" || name == "response.incomplete" {
-			return fmt.Errorf("the upstream stream ended with %s: %s", name, truncate(payload, 256))
+		if name == "error" || name == "response.failed" || (!healthCheck && name == "response.incomplete") {
+			return fmt.Errorf("the upstream stream ended with %s: %s", name, payload)
 		}
 		if payload == "" {
 			return nil
@@ -259,7 +277,7 @@ func answerInStream(body string) (string, bool, error) {
 		if json.Unmarshal([]byte(payload), &object) != nil || object == nil {
 			return errors.New("the upstream sent invalid JSON in its event stream")
 		}
-		if err := answerError(object); err != nil {
+		if err := answerError(object, healthCheck); err != nil {
 			return err
 		}
 		typeName := rawString(object["type"])
@@ -272,7 +290,7 @@ func answerInStream(body string) (string, bool, error) {
 		if nested := object["response"]; len(nested) > 0 {
 			var response map[string]json.RawMessage
 			if json.Unmarshal(nested, &response) == nil {
-				if err := answerError(response); err != nil {
+				if err := answerError(response, healthCheck); err != nil {
 					return err
 				}
 			}
@@ -284,9 +302,9 @@ func answerInStream(body string) (string, bool, error) {
 		case "response.output_text.done":
 			key := "responses/" + string(object["output_index"]) + "/" + string(object["content_index"])
 			addText(key, rawString(object["text"]), true)
-		case "response.completed":
+		case "response.completed", "response.incomplete":
 			completedProtocol = "responses"
-			if text, found, err := readJSONAnswer(object["response"], 0); err != nil {
+			if text, found, err := readJSONAnswer(object["response"], 0, healthCheck); err != nil {
 				return err
 			} else if found {
 				finalText = text
@@ -319,7 +337,7 @@ func answerInStream(body string) (string, bool, error) {
 					StopReason string `json:"stop_reason"`
 				}
 				_ = json.Unmarshal(object["delta"], &delta)
-				if delta.StopReason == "max_tokens" {
+				if !healthCheck && delta.StopReason == "max_tokens" {
 					return errors.New("the upstream answer reached its output limit")
 				}
 			}
@@ -353,14 +371,19 @@ func answerInStream(body string) (string, bool, error) {
 					addText("chat/0", text, true)
 				}
 				if choice.FinishReason != "" {
-					if choice.FinishReason == "length" || choice.FinishReason == "content_filter" {
+					if !healthCheck && (choice.FinishReason == "length" || choice.FinishReason == "content_filter") {
 						return fmt.Errorf("the upstream answer ended with %s", choice.FinishReason)
 					}
 					switch choice.FinishReason {
-					case "stop", "tool_calls", "function_call":
+					case "stop", "tool_calls", "function_call", "length", "content_filter":
 						completedProtocol = "chat"
+					case "error", "failed", "cancelled", "canceled":
+						return fmt.Errorf("the upstream answer ended with %s", choice.FinishReason)
 					default:
-						return fmt.Errorf("the upstream answer ended with unknown finish reason %q", choice.FinishReason)
+						if !healthCheck {
+							return fmt.Errorf("the upstream answer ended with unknown finish reason %q", choice.FinishReason)
+						}
+						completedProtocol = "chat"
 					}
 				}
 			}

@@ -91,7 +91,7 @@ function loadConsole() {
   const marker = /  if \(document\.readyState === 'loading'\)/;
   assert.match(original, marker, 'bootstrap marker must be unique and present');
   const instrumented = original.replace(marker, `globalThis.consoleUnderTest={state,els,FIELDS,CHOICE_LABELS,RESOURCES,breakerLineCell,breakerResetTarget,
-    checkClientVersions,renderProfiles,showSettingsView,policyField,attemptResponseCell,runProbeSweep,probeUpstreamNow,probeChannelNow,probeScheduleText,probeBadge,resetLines,lineDetailRow,LINE_LEADING_MODEL,actionCell,buildField,createKeysField,createModelPicker,upstreamAPILabel,
+    checkClientVersions,renderProfiles,showSettingsView,policyField,attemptResponseCell,runProbeSweep,probeUpstreamNow,probeChannelNow,probeScheduleText,probeBadge,renderProbes,probeDetail,requestDetail,copyRequestRecord,resetLines,lineDetailRow,LINE_LEADING_MODEL,actionCell,buildField,createKeysField,createModelPicker,upstreamAPILabel,
     openUpstreamHelp,closeUpstreamHelp,upstreamHelpKeydown,renderUpstreamHelp,renderBreakers,
     duplicateUpstream,copyUpstream,nextCopyName,openConfirm,closeConfirm,runConfirm,
     bindRequestPager,renderRequestPager,requestPages,requestsQuery,goToRequestPage,applyRequestLog,requestStatusBadge,renderRequests,requestReasoningCell,
@@ -878,6 +878,59 @@ function testDailyUsage() {
   assert.equal(effects.refreshes, 1);
 }
 
+async function testProbeDiagnostics() {
+  const { ui, Node, clipboard } = loadConsole();
+  for (const name of ['probesBody', 'probesMeta', 'probesSchedule', 'probesRetention', 'probesTable', 'probesEmpty']) {
+    ui.els[name] = new Node('div');
+  }
+  const requestBody = '{"messages":[{"content":"What is 1932 / 21?"}]}';
+  const responseBody = 'data: {"content":"92.95238095238095"}\n\n' + 'raw data\n'.repeat(9000) + '<script>raw-only</script>';
+  const error = 'full error '.repeat(200) + 'final cause';
+  const diagnostics = {
+    question: 'What is 1932 / 21?', expected_answer: '92', answer: '92.95238095238095', answer_found: true, error,
+    api: 'chat_completions', client_profile: 'deepseek-harness',
+    request: { method: 'POST', url: 'https://example.test/v1/chat/completions', host: 'example.test', content_length: requestBody.length, headers: {Authorization: ['[REDACTED]']}, body: requestBody },
+    response: { protocol: 'HTTP/2.0', status: 200, headers: {'X-Request-Id': ['upstream-id']}, body: responseBody, body_bytes: responseBody.length }
+  };
+  const run = { at: '2026-12-17T09:54:18Z', channel_id: '23', channel_name: 'goldgom', model: 'model', kind: 'manual', ok: false, reason: 'wrong_answer', detail: error, status: 200, diagnostics };
+  ui.state.probes.runs = [run];
+  ui.state.probes.total = 1;
+  ui.renderProbes();
+  assert.equal(ui.els.probesBody.children.length, 1);
+  const expand = ui.els.probesBody.children[0].children.at(-1).children[0];
+  expand.listeners.click({stopPropagation() {}});
+  assert.equal(ui.els.probesBody.children.length, 2);
+  const detail = ui.els.probesBody.children[1];
+  assert.ok(detail.textContent.includes(requestBody));
+  assert.ok(detail.textContent.includes(responseBody));
+  assert.ok(detail.textContent.includes(error));
+  assert.ok(detail.textContent.includes('参考答案（不影响线路状态）'));
+  assert.ok(detail.querySelectorAll('pre').some(node => node.textContent === '92'));
+  const payloads = detail.querySelectorAll('pre');
+  assert.ok(payloads.some(node => node.textContent === responseBody), 'raw response remains text without shortening or HTML parsing');
+  detail.querySelector('[aria-label="复制完整探测详情"]').click();
+  await Promise.resolve();
+  assert.ok(clipboard.at(-1).includes(requestBody));
+  assert.ok(clipboard.at(-1).includes(responseBody));
+  assert.ok(clipboard.at(-1).includes(error));
+  ui.renderProbes();
+  assert.equal(ui.els.probesBody.children.length, 2, 'refresh preserves expanded diagnostics');
+  const record = {request_id: 'req', source: 'probe', path: '/management/probes/manual', attempts: [{number: 1, diagnostics, response: responseBody, error}]};
+  assert.ok(ui.requestDetail(record).textContent.includes(requestBody));
+  ui.copyRequestRecord(record);
+  await Promise.resolve();
+  assert.ok(clipboard.at(-1).includes(requestBody));
+  assert.ok(clipboard.at(-1).includes(responseBody));
+  assert.ok(clipboard.at(-1).includes(error));
+  const legacy = ui.probeDetail({detail: 'old error'});
+  assert.match(legacy.textContent, /历史记录未保存/);
+  const partial = ui.probeDetail({diagnostics: {...diagnostics, response: {...diagnostics.response, read_error: 'connection interrupted', body_truncated: true}}});
+  assert.match(partial.textContent, /connection interrupted/);
+  assert.match(partial.textContent, /响应未完整读取/);
+  const canceled = ui.probeDetail({detail: 'automatic probing disabled', diagnostics});
+  assert.ok(canceled.textContent.includes(error), 'a cancellation summary keeps the complete underlying error');
+}
+
 (async () => {
   const { ui } = loadConsole();
   assert.match(ui.probeScheduleText({enabled: false, startup: true, idle_seconds: 60, concurrency: 4}), /自动探测已关闭/);
@@ -895,6 +948,7 @@ function testDailyUsage() {
   await testUpstreamDuplicate();
   await testSweep();
   await testChannelProbeFailure();
+  await testProbeDiagnostics();
   await testDisabledModelProbe();
   testHelpAndEditor();
   testModelNamesAreEditable();

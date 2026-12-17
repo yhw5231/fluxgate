@@ -2,9 +2,12 @@ package store
 
 import (
 	"context"
+	"reflect"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/yhw5231/fluxgate/internal/domain"
 	"github.com/yhw5231/fluxgate/internal/probe"
 )
 
@@ -118,6 +121,44 @@ func TestProbeSchemaIsIdempotent(t *testing.T) {
 	store := prepareProbeStore(t)
 	if err := store.EnsureProbeSchema(context.Background()); err != nil {
 		t.Fatalf("EnsureProbeSchema() second run error = %v", err)
+	}
+}
+
+func TestProbeDiagnosticsSurviveSchemaUpgrade(t *testing.T) {
+	store := openTestStore(t)
+	ctx := context.Background()
+	legacyDDL := strings.Replace(gatewayProbeDDL, ",\n\tdiagnostics TEXT NOT NULL DEFAULT ''", "", 1)
+	if _, err := store.db.ExecContext(ctx, legacyDDL); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.db.ExecContext(ctx, `INSERT INTO gateway_probe_runs (at, channel_id, detail) VALUES (?, 'legacy', 'old error')`, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.EnsureProbeSchema(ctx); err != nil {
+		t.Fatal(err)
+	}
+	diagnostics := &domain.ProbeDiagnostics{
+		Question: "What is 1932 / 21? Reply with the number only.", ExpectedAnswer: "92", Answer: "92.95238095238095", AnswerFound: true,
+		API: "chat_completions", ClientProfile: "deepseek-harness", Error: strings.Repeat("full error\n", 1000),
+		Request:  &domain.ProbeRequest{Method: "POST", URL: "https://example.test/v1/chat/completions", Headers: map[string][]string{"Authorization": {"[REDACTED]"}}, Body: `{"messages":[]}`},
+		Response: &domain.ProbeResponse{Status: 200, Headers: map[string][]string{"X-Request-Id": {"id"}}, Body: strings.Repeat("raw response\n", 10000), ReadError: "connection interrupted"},
+	}
+	if err := store.AppendProbeRun(ctx, probe.Result{ChannelID: "new", Diagnostics: diagnostics}, 10); err != nil {
+		t.Fatal(err)
+	}
+	runs, total, err := store.ListProbeRuns(ctx, 10)
+	if err != nil || total != 2 || len(runs) != 2 {
+		t.Fatalf("read upgraded log: %d, %v", total, err)
+	}
+	if !reflect.DeepEqual(runs[0].Diagnostics, diagnostics) {
+		t.Fatal("full diagnostics did not round trip")
+	}
+	if runs[1].Diagnostics != nil || runs[1].Detail != "old error" {
+		t.Fatal("legacy record changed")
+	}
+	latest, err := store.LatestProbeResults(ctx)
+	if err != nil || !reflect.DeepEqual(latest["new"].Diagnostics, diagnostics) {
+		t.Fatalf("latest diagnostics lost: %v", err)
 	}
 }
 

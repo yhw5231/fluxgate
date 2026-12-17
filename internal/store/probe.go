@@ -2,9 +2,11 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"time"
 
+	"github.com/yhw5231/fluxgate/internal/domain"
 	"github.com/yhw5231/fluxgate/internal/probe"
 )
 
@@ -31,7 +33,8 @@ const gatewayProbeDDL = `CREATE TABLE IF NOT EXISTS gateway_probe_runs (
 	latency_ms INTEGER NOT NULL DEFAULT 0,
 	ok INTEGER NOT NULL DEFAULT 0,
 	reason TEXT NOT NULL DEFAULT '',
-	detail TEXT NOT NULL DEFAULT ''
+	detail TEXT NOT NULL DEFAULT '',
+	diagnostics TEXT NOT NULL DEFAULT ''
 )`
 
 // EnsureProbeSchema creates the probe log and its index on a database that does
@@ -39,6 +42,9 @@ const gatewayProbeDDL = `CREATE TABLE IF NOT EXISTS gateway_probe_runs (
 func (s *SQLiteStore) EnsureProbeSchema(ctx context.Context) error {
 	if _, err := s.db.ExecContext(ctx, gatewayProbeDDL); err != nil {
 		return fmt.Errorf("create gateway_probe_runs: %w", err)
+	}
+	if err := s.addColumnIfMissing(ctx, "gateway_probe_runs", "diagnostics", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return err
 	}
 	if _, err := s.db.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS gateway_probe_runs_at_idx ON gateway_probe_runs(at)`); err != nil {
 		return fmt.Errorf("index gateway_probe_runs: %w", err)
@@ -49,6 +55,14 @@ func (s *SQLiteStore) EnsureProbeSchema(ctx context.Context) error {
 // AppendProbeRun stores one probe result and keeps the log bounded to the newest
 // keep records. A keep of zero or less stores the record without pruning.
 func (s *SQLiteStore) AppendProbeRun(ctx context.Context, result probe.Result, keep int) error {
+	var diagnostics string
+	if result.Diagnostics != nil {
+		encoded, err := json.Marshal(result.Diagnostics)
+		if err != nil {
+			return fmt.Errorf("encode probe diagnostics: %w", err)
+		}
+		diagnostics = string(encoded)
+	}
 	at := result.At
 	if at.IsZero() {
 		at = time.Now()
@@ -56,8 +70,8 @@ func (s *SQLiteStore) AppendProbeRun(ctx context.Context, result probe.Result, k
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if _, err := s.db.ExecContext(ctx, `INSERT INTO gateway_probe_runs (
-		at, kind, channel_id, channel_name, model, status, latency_ms, ok, reason, detail
-	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		at, kind, channel_id, channel_name, model, status, latency_ms, ok, reason, detail, diagnostics
+	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		at.UTC().Format(time.RFC3339Nano),
 		string(result.Kind),
 		result.ChannelID,
@@ -68,6 +82,7 @@ func (s *SQLiteStore) AppendProbeRun(ctx context.Context, result probe.Result, k
 		boolInt(result.OK),
 		result.Reason,
 		result.Detail,
+		diagnostics,
 	); err != nil {
 		return fmt.Errorf("store probe result: %w", err)
 	}
@@ -115,7 +130,7 @@ func (s *SQLiteStore) ListProbeRuns(ctx context.Context, limit int) ([]probe.Res
 
 // probeResultQuery is the columns a stored probe result is read from, in the order
 // scanProbeResult expects them.
-const probeResultQuery = `SELECT at, kind, channel_id, channel_name, model, status, latency_ms, ok, reason, detail
+const probeResultQuery = `SELECT at, kind, channel_id, channel_name, model, status, latency_ms, ok, reason, detail, diagnostics
 	FROM gateway_probe_runs`
 
 // scanProbeResult reads one stored probe result.
@@ -127,15 +142,16 @@ func scanProbeResult(row rowScanner) (probe.Result, error) {
 		latencyMS                           int64
 		ok                                  int
 		reason, detail                      string
+		diagnostics                         string
 	)
-	if err := row.Scan(&at, &kind, &channelID, &channelName, &model, &status, &latencyMS, &ok, &reason, &detail); err != nil {
+	if err := row.Scan(&at, &kind, &channelID, &channelName, &model, &status, &latencyMS, &ok, &reason, &detail, &diagnostics); err != nil {
 		return probe.Result{}, fmt.Errorf("scan probe result: %w", err)
 	}
 	parsed, err := time.Parse(time.RFC3339Nano, at)
 	if err != nil {
 		return probe.Result{}, fmt.Errorf("parse probe result time: %w", err)
 	}
-	return probe.Result{
+	result := probe.Result{
 		At:          parsed.UTC(),
 		Kind:        probe.Kind(kind),
 		ChannelID:   channelID,
@@ -146,7 +162,15 @@ func scanProbeResult(row rowScanner) (probe.Result, error) {
 		OK:          ok != 0,
 		Reason:      reason,
 		Detail:      detail,
-	}, nil
+	}
+	if diagnostics != "" {
+		var captured domain.ProbeDiagnostics
+		if err := json.Unmarshal([]byte(diagnostics), &captured); err != nil {
+			return probe.Result{}, fmt.Errorf("decode probe diagnostics: %w", err)
+		}
+		result.Diagnostics = &captured
+	}
+	return result, nil
 }
 
 // LatestProbeResults returns the newest recorded result for each line, keyed by

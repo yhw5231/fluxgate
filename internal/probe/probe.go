@@ -1,14 +1,14 @@
 // Package probe verifies that an upstream credential still works, by using it
-// the way a client would: it sends one small conversation request and checks the
-// answer.
+// the way a client would: it sends one small conversation request and checks that
+// the upstream completes it without an error.
 //
 // A key can fail without the gateway noticing. A quota expires, an account is
 // suspended, a subscription lapses; the next request to that line discovers it,
 // and until then the line is still selected. Probing turns that discovery into
 // something an operator can see before their users do: a short arithmetic
-// question — two multi-digit operands and one of + - * / — is cheap, any working
-// model can answer it, and checking the result tells "the account is reachable"
-// apart from "the account is working". Requests use the line's protocol and
+// question — two multi-digit operands and one of + - * / — is cheap. The answer
+// is kept for diagnosis; arithmetic accuracy never determines line health.
+// Requests use the line's protocol and
 // configured client fingerprint, with only the fields that protocol needs.
 //
 // The probe is deliberately observational. It records what it found and never
@@ -114,11 +114,12 @@ type Result struct {
 	Status int `json:"status"`
 	// LatencyMS is how long the probe took end to end.
 	LatencyMS int64 `json:"latency_ms"`
-	// OK reports whether the account answered correctly.
+	// OK reports whether the upstream completed the request without an error.
 	OK bool `json:"ok"`
 	// Reason is the stable classification, and Detail the text that explains it.
-	Reason string `json:"reason"`
-	Detail string `json:"detail,omitempty"`
+	Reason      string                   `json:"reason"`
+	Detail      string                   `json:"detail,omitempty"`
+	Diagnostics *domain.ProbeDiagnostics `json:"diagnostics,omitempty"`
 }
 
 // Prober sends one probe request. It holds the transport and the proxy resolver
@@ -138,7 +139,8 @@ type Prober struct {
 	// for minutes.
 	Timeout time.Duration
 	Now     func() time.Time
-	// MaxBodyBytes bounds how much of the answer is read.
+	// MaxBodyBytes optionally bounds a health probe's response. Zero preserves the
+	// full response; the request timeout still bounds its duration.
 	MaxBodyBytes int64
 }
 
@@ -175,6 +177,9 @@ func (p *Prober) Probe(ctx context.Context, line Line, kind Kind) (result Result
 		if !result.OK && len(attempts) > 0 {
 			result.Detail += " (probe: " + strings.Join(attempts, "; ") + ")"
 		}
+		if result.Diagnostics != nil && !result.OK {
+			result.Diagnostics.Error = result.Detail
+		}
 	}()
 
 	timeout := p.Timeout
@@ -187,6 +192,10 @@ func (p *Prober) Probe(ctx context.Context, line Line, kind Kind) (result Result
 	defer cancel()
 	asked := newQuestion()
 	api := probeAPI(line)
+	result.Diagnostics = &domain.ProbeDiagnostics{
+		Question: asked.Text(), ExpectedAnswer: fmt.Sprint(asked.Answer()),
+		API: api, ClientProfile: clientprofile.Normalize(line.ClientProfile),
+	}
 	target, request, err := p.questionForAPI(line, asked, api)
 	if err != nil {
 		result.Reason = ReasonBadStatus
@@ -194,16 +203,16 @@ func (p *Prober) Probe(ctx context.Context, line Line, kind Kind) (result Result
 		return result
 	}
 	request = request.WithContext(requestContext)
+	result.Diagnostics.Request, err = captureProbeRequest(request)
+	if err != nil {
+		result.Reason = ReasonBadStatus
+		result.Detail = fmt.Sprintf("capture the probe request: %v", err)
+		return result
+	}
 	var payload struct {
 		Stream bool `json:"stream"`
 	}
-	if request.GetBody != nil {
-		copy, _ := request.GetBody()
-		if copy != nil {
-			_ = json.NewDecoder(copy).Decode(&payload)
-			_ = copy.Close()
-		}
-	}
+	_ = json.Unmarshal([]byte(result.Diagnostics.Request.Body), &payload)
 	profile := clientprofile.Normalize(line.ClientProfile)
 	if profile == "" {
 		profile = "none"
@@ -227,38 +236,44 @@ func (p *Prober) Probe(ctx context.Context, line Line, kind Kind) (result Result
 	}
 	result.Status = response.StatusCode
 	attempts = append(attempts, fmt.Sprintf("%s -> HTTP %d", attempt, response.StatusCode))
-	limit := maxReadBodyBytes(p.MaxBodyBytes)
-	body, readErr := io.ReadAll(io.LimitReader(response.Body, limit+1))
+	var reader io.Reader = response.Body
+	limit := p.MaxBodyBytes
+	if limit > 0 {
+		reader = io.LimitReader(reader, limit+1)
+	}
+	body, readErr := io.ReadAll(reader)
 	_ = response.Body.Close()
+	truncated := limit > 0 && int64(len(body)) > limit
+	result.Diagnostics.Response = captureProbeResponse(response, body, truncated, readErr)
 	if readErr != nil {
 		result.Reason = ReasonUnreachable
 		result.Detail = fmt.Sprintf("read the upstream response (HTTP %d): %v", response.StatusCode, readErr)
 		return result
 	}
-	if int64(len(body)) > limit {
+	if truncated {
 		result.Reason = ReasonUpstreamError
 		result.Detail = fmt.Sprintf("the upstream response exceeds the probe limit of %d bytes", limit)
 		return result
 	}
 	switch {
 	case response.StatusCode >= 200 && response.StatusCode < 300:
-		p.verify(&result, body, asked.Answer())
+		p.verify(&result, body)
 		return result
 	case response.StatusCode == http.StatusUnauthorized || response.StatusCode == http.StatusForbidden:
 		result.Reason = ReasonAuthRejected
-		result.Detail = fmt.Sprintf("the upstream rejected the credential (HTTP %d): %s", response.StatusCode, snippet(body))
+		result.Detail = fmt.Sprintf("the upstream rejected the credential (HTTP %d): %s", response.StatusCode, body)
 	case response.StatusCode == http.StatusTooManyRequests:
 		result.Reason = ReasonRateLimited
-		result.Detail = "the upstream rate limited the probe: " + snippet(body)
+		result.Detail = "the upstream rate limited the probe: " + string(body)
 		if retry := strings.TrimSpace(response.Header.Get("Retry-After")); retry != "" {
 			result.Detail += " (Retry-After " + retry + ")"
 		}
 	case response.StatusCode >= 500:
 		result.Reason = ReasonUpstreamError
-		result.Detail = fmt.Sprintf("the upstream answered HTTP %d: %s", response.StatusCode, snippet(body))
+		result.Detail = fmt.Sprintf("the upstream answered HTTP %d: %s", response.StatusCode, body)
 	default:
 		result.Reason = ReasonBadStatus
-		result.Detail = fmt.Sprintf("the upstream answered HTTP %d: %s", response.StatusCode, snippet(body))
+		result.Detail = fmt.Sprintf("the upstream answered HTTP %d: %s", response.StatusCode, body)
 	}
 	return result
 }
@@ -292,17 +307,16 @@ func safeTransportDetail(err error, target *url.URL) string {
 	return detail
 }
 
-// verify checks the assistant's completed answer, including streamed responses.
-func (p *Prober) verify(result *Result, body []byte, want int64) {
-	if _, _, err := readAnswer(body); err != nil {
+// verify checks protocol errors and completion, including streamed responses.
+// Extracted assistant text is diagnostic data and never a health requirement.
+func (p *Prober) verify(result *Result, body []byte) {
+	answer, found, err := readHealthAnswer(body)
+	if result.Diagnostics != nil {
+		result.Diagnostics.Answer, result.Diagnostics.AnswerFound = answer, found
+	}
+	if err != nil {
 		result.Reason = ReasonUpstreamError
 		result.Detail = err.Error()
-		return
-	}
-	detail, matched := matchAnswer(body, want)
-	if !matched {
-		result.Reason = ReasonWrongAnswer
-		result.Detail = detail
 		return
 	}
 	result.OK = true

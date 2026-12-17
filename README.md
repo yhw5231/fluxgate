@@ -1011,9 +1011,9 @@ be copied in one click.
 account probe. A probe is a request the gateway made on its own behalf, so it is logged
 here beside the traffic it stands in for — a failing check is looked up in the same list as
 the requests that failed on the same line. A probe record has no client key, carries the
-reason it failed (`bad_status`, `wrong_answer`, `rate_limited`, …) and the attempt that
-went out, and is counted as a failure when its upstream answered with the wrong result even
-though that status was a 200. `failed=1` includes those.
+reason it failed (`bad_status`, `upstream_error`, `rate_limited`, …) and the attempt that
+went out. An upstream error returned inside HTTP 200 is still a failure and appears
+under `failed=1`; an ordinary answer with different arithmetic is healthy.
 
 The answer also carries `retention` — whether records are being kept and how many — so a
 view can say how far back the log reaches rather than implying it holds everything ever
@@ -1156,13 +1156,10 @@ answers the question on its own schedule, by using the line the way a client wou
 A probe sends one small conversation request through the same credential, client
 fingerprint, configured headers, body rules, proxy and timeout the gateway itself
 would use, and asks a random multi-digit arithmetic question: two operands and one
-of `+ - * /`, with a division that comes out exact. The answer is classified rather
-than trusted:
-
-- **能回答** — the upstream answered a real model request, which is what says the
-  account is reachable at all.
-- **答对** — the reply contains the result, which is what says the account is working
-  and not merely billing.
+of `+ - * /`, with a division that comes out exact. A successful HTTP response that
+completes without an upstream or protocol error marks the line healthy. The model's
+answer is recorded for diagnosis; arithmetic accuracy and assistant-text extraction
+do not determine account health.
 
 Probes use the upstream's configured API and client profile independently. They
 never infer an API from the client profile or switch protocols after a failure.
@@ -1182,12 +1179,21 @@ spelling when it names one, else the route's mapping target. A route that expose
 alias is therefore not probed with a name its upstream has never heard of.
 
 The checker reads assistant text from Chat, Responses and Messages JSON or SSE.
-Stream deltas are assembled before checking the number; event IDs, usage and
-reasoning do not count as an answer. Empty replies, error objects, interrupted
-streams and unreadable or oversized bodies fail explicitly. Failure details include
+Stream deltas are assembled for display; event IDs, usage and reasoning do not
+count as assistant text. Error objects, interrupted streams and unreadable bodies
+fail explicitly. Failure details include
 the actual upstream URL without query or user information, selected API, client
 profile, stream flag and HTTP status so a gateway management path cannot be mistaken
 for the upstream endpoint.
+
+Both the probe log and its request-log entry retain the question, reference answer,
+extracted assistant text, final request URL/headers/body, response status/headers/
+trailers/body and full error details. Credential headers and URL credentials are
+redacted. Responses are retained in full by default, including JSON and SSE; a
+read failure retains the bytes already received and its error. Explicit body limits
+are marked as incomplete. Expand a record in either console view to inspect and
+copy its data. Existing databases are upgraded automatically; older records cannot
+recover data that was never recorded.
 
 Three things trigger a probe:
 
@@ -1843,8 +1849,9 @@ reported as unknown rather than as zero.
 The record is a gateway-owned table (`gateway_probe_runs`), created at startup and
 indexed on its time. Every probe leaves one row — the line, the model, the HTTP
 status, the latency, and a stable reason (`ok`, `unreachable`, `invalid_proxy`,
-`auth_rejected`, `rate_limited`, `upstream_error`, `bad_status`,
-`wrong_answer`) — whether it succeeded or not. A write that fails is reported as
+`auth_rejected`, `rate_limited`, `upstream_error`, `bad_status`) — whether it
+succeeded or not. Older records may carry `wrong_answer`; new account probes do not
+classify arithmetic differences as failures. A write that fails is reported as
 `probe_record_failed`.
 
 ### Runtime policy

@@ -909,6 +909,21 @@ input[type="password"].field-input { font-family: var(--font-mono); }
   line-height: 1.55;
 }
 
+.probe-diagnostics { min-width: 0; }
+.probe-diagnostic-block { margin-top: 12px; }
+.probe-payload {
+  max-height: 28rem;
+  overflow: auto;
+  padding: 10px 12px;
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius-sm);
+  background: var(--bg-input);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+  line-height: 1.55;
+}
+
 /* 复制按钮跟在被复制的内容旁边，不跟内容抢宽度。 */
 .copy-button {
   margin-left: 8px;
