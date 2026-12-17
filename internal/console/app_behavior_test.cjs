@@ -405,6 +405,64 @@ async function testDisabledModelProbe() {
   assert.deepEqual(Object.keys(ui.state.probes.channels), []);
 }
 
+async function testUpstreamStatusRefreshesLines() {
+  const { ui, requests, effects } = loadConsole();
+  const configuration = status => ({resources: {
+    upstreams: [{id: 1, name: 'alpha', status}],
+    accounts: [{id: 2, site_id: 1, status: 'active', access_token: 'masked-key'}],
+    routes: [{id: 4, model_pattern: 'gpt-4o', enabled: true}],
+    channels: [{id: 3, route_id: 4, account_id: 2, enabled: true}]
+  }});
+  const snapshot = enabled => ({channels: [{id: '3', enabled, state: {status: enabled ? 'ready' : 'inactive'}}]});
+  const columns = ui.RESOURCES.upstreams.columns;
+  const statusColumn = columns.find(column => column.label === '状态');
+  const linesColumn = columns.find(column => column.label === '线路状态');
+  const current = () => ui.state.configuration.resources.upstreams[0];
+  let refreshedSnapshot;
+  ui.stubEffects({
+    notice: message => effects.notices.push(message),
+    banner: (title, detail) => effects.banners.push({title, detail}),
+    auth: message => effects.auth.push(message),
+    refresh: () => { effects.refreshes++; ui.state.snapshot = refreshedSnapshot; }
+  });
+  ui.state.configuration = configuration('disabled');
+  ui.state.snapshot = snapshot(false);
+  assert.match(linesColumn.cell(current()).textContent, /停用 1/);
+
+  for (const [status, enabled, label] of [['active', true, '可用 1'], ['disabled', false, '停用 1']]) {
+    const b = statusColumn.cell(current());
+    const previousSnapshot = ui.state.snapshot;
+    b.click();
+    assert.equal(b.disabled, true);
+    b.click();
+    const request = requests.at(-1);
+    assert.equal(request.url, '/gateway/management/configuration/upstreams/1');
+    assert.equal(request.options.method, 'PUT');
+    assert.deepEqual(JSON.parse(request.options.body), {status});
+    assert.equal(ui.state.snapshot, previousSnapshot, 'a pending write keeps the current line state');
+    refreshedSnapshot = snapshot(enabled);
+    const refreshes = effects.refreshes;
+    request.respond(200, {configuration: configuration(status)});
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(effects.refreshes, refreshes + 1, 'a successful toggle refreshes runtime line states');
+    assert.equal(ui.state.snapshot, refreshedSnapshot);
+    assert.equal(current().status, status);
+    assert.match(linesColumn.cell(current()).textContent, new RegExp(label));
+  }
+  assert.equal(requests.length, 2, 'each toggle submits one partial update');
+  assert.equal(effects.banners.length, 0);
+
+  const b = statusColumn.cell(current());
+  b.click();
+  requests.at(-1).respond(400, {error: {code: 'invalid_configuration'}});
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(b.disabled, false);
+  assert.equal(effects.refreshes, 2, 'a refused toggle does not refresh or enable lines');
+  assert.equal(current().status, 'disabled');
+  assert.match(linesColumn.cell(current()).textContent, /停用 1/);
+  assert.equal(effects.banners.length, 1);
+}
+
 function testHelpAndEditor() {
   const { ui, document, Node } = loadConsole();
   ui.openUpstreamHelp();
@@ -950,6 +1008,7 @@ async function testProbeDiagnostics() {
   await testChannelProbeFailure();
   await testProbeDiagnostics();
   await testDisabledModelProbe();
+  await testUpstreamStatusRefreshesLines();
   testHelpAndEditor();
   testModelNamesAreEditable();
   testManualModelAcceptsBothNames();

@@ -998,6 +998,8 @@
         showNotice(disable
           ? '已停用「' + name + '」，它的线路不再参与选路。'
           : '已启用「' + name + '」，它的线路重新参与选路。');
+        // 线路的有效状态来自运行快照，保存返回的配置清单不包含这份状态。
+        refresh();
         return;
       }
       button.disabled = false;
