@@ -41,7 +41,7 @@
 | 熔断/冷却（按 key、按 key+模型、禁用） | 有 | 有（持久化） | 保留 Fluxgate |
 | 请求日志（逐次尝试、上游原文） | 有（另一张表） | 有（单表 + 尝试轨迹） | 保留 Fluxgate，补充保留天数 |
 | 错误日志独立保留 | 有 | 记录内含失败原因 | 合并为请求日志的失败视图 + 保留策略 |
-| **客户端指纹（网关自身、23 个请求头预设、5 个透传项）** | 有 | 无 | **已移植**：`internal/clientprofile` |
+| **客户端指纹（网关自身、24 个请求头预设、5 个透传项）** | 有 | 无 | **已移植**：`internal/clientprofile` |
 | **用量统计（token 记账、窗口聚合）** | 有 | 无 | 已移植：`gateway_usage_daily` + `GET /management/usage` |
 | **账号自动探测（四则运算题）** | 有 | 无 | 待移植：`internal/probe` + 调度器 |
 | **内部渠道固定（model pin + 探测/验证）** | 有 | 无 | 待移植：上游/模型级固定 + 注入 `provider.only/order` |
@@ -54,7 +54,9 @@
 ## 4. 分阶段落地
 
 - [x] **阶段 1：客户端指纹预设**（`internal/clientprofile`）
-  - 23 个请求头预设支持别名归一化与动态头（UUID/时间戳/随机/同值引用），只含非鉴权头。
+  - 24 个请求头预设支持别名归一化与动态头（UUID/时间戳/随机/同值引用），只含非鉴权头。
+    `codex-desktop-win` 是 Codex Desktop Windows 版的已核实静态快照（内置 core 与桌面应用两个版本），
+    排在 Codex CLI（`codex`）上方；在线版本查 Windows 商店更新清单 `windows-store-update.json` 的 `releaseVersion`。
   - Codex Desktop、TUI、VS Code、omp、Grok CLI 作为透传项保留原始客户端信息。
     已选预设与原生 Codex、OpenCode 等客户端匹配时，保留实际版本与会话信息。
   - `sites.client_profile` 列（旧库启动时就地补列），经上游复合资源读写。
@@ -101,7 +103,7 @@
     侧栏折成上方可换行的横排。
   - 「代理」从设置子页提升为独立页面（它属于「访问」，不是进程自身）；设置子页改为
     账号 / 运行策略 / 客户端指纹。
-  - 「设置 → 客户端指纹」列出 29 个条目，包括网关自身和 28 个外部发布渠道。点击「检查最新版本」
+  - 「设置 → 客户端指纹」列出 30 个条目，包括网关自身和 29 个外部发布渠道。点击「检查最新版本」
     调用 `POST /management/client-profiles/versions`，同时返回 `client_profiles` 和 `client_versions`。
     开启自动检查后，客户端指纹页通过同一路径的 `GET` 读取缓存，离开页面时停止轮询。
     「设置 → 运行策略 → 客户端版本」可开启自动检查（`gateway.client_releases.automatic`，默认关闭）。

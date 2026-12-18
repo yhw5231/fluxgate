@@ -45,6 +45,9 @@ func TestReleaseCatalog(t *testing.T) {
 	if initial["codex"].Source != initial["codex-tui"].Source || initial["opencode"].Source != "https://registry.npmjs.org/@opencode/cli/latest" {
 		t.Fatal("unexpected CLI release channels")
 	}
+	if got := initial["codex-desktop-win"].Source; got != "https://persistent.oaistatic.com/codex-app-prod/windows-store-update.json" {
+		t.Fatalf("Windows desktop release channel = %q", got)
+	}
 }
 
 func TestFetchRelease(t *testing.T) {
@@ -53,6 +56,9 @@ func TestFetchRelease(t *testing.T) {
 		{"github", "roocode", `{"tag_name":"v3.11.0"}`, "3.11.0", ""},
 		{"marketplace", "codex-vscode", `{"version":"26.10202.1234"}`, "26.10202.1234", ""},
 		{"appcast", "codex-desktop", `<rss xmlns:sparkle="urn:sparkle"><channel><item><sparkle:shortVersionString>26.1110.12345</sparkle:shortVersionString></item></channel></rss>`, "26.1110.12345", ""},
+		{"windows store update", "codex-desktop-win", `{"schemaVersion":1,"buildVersion":"26.1215.2850.0","storeProductId":"9PLM9XGG6VKS","packageIdentity":"OpenAI.Codex","releaseVersion":"26.1215.22330"}`, "26.1215.22330", ""},
+		{"four-part package version", "codex-desktop-win", `{"schemaVersion":1,"packageVersion":"26.1215.2850.0"}`, "", "invalid_version"},
+		{"missing windows release version", "codex-desktop-win", `{"schemaVersion":1}`, "", "invalid_version"},
 		{"desktop platform", "trae", `{"data":{"manifest":{"win32":{"versions":[{"arch":"arm64","region":"cn","version":"1.2.0"},{"arch":"x64","region":"cn","version":"1.2.3"}]}}}}`, "1.2.3", ""},
 		{"winget", "workbuddy", `[{"type":"dir","name":"5.10.0"},{"type":"dir","name":"5.9.1"},{"type":"dir","name":"6.0.0-beta"},{"type":"file","name":"7.0.0"}]`, "5.10.0", ""},
 		{"stable text", "grok-cli", "v1.2.3\n", "1.2.3", ""},

@@ -6,8 +6,8 @@ This repository is where the standalone **UniGate** gateway (formerly `cline2api
 was merged into Fluxgate. UniGate's account-facing capabilities now live in this
 gateway's own architecture and console rather than beside it:
 
-- **Client profiles** — the gateway's own build identity, 23 header presets and
-  five pass-through profiles, with manual or daily release checks for 28 channels.
+- **Client profiles** — the gateway's own build identity, 24 header presets and
+  five pass-through profiles, with manual or daily release checks for 29 channels.
 - **Usage accounting** — upstream-reported prompt and completion tokens accumulated
   by calendar day and channel, with daily and overall totals.
 - **Account health probes** — a small arithmetic question sent through a line's own
@@ -438,8 +438,12 @@ upstreams:
 - **Client profiles.** In 上游, clear 客户端指纹 to keep the caller's own client
   headers. The five pass-through entries (`codex-desktop`, `codex-tui`,
   `codex-vscode`, `omp`, `grok-cli`) also preserve these headers and identify a
-  release channel. Another 23 presets record a snapshot of header values and
+  release channel. Another 24 presets record a snapshot of header values and
   label their evidence 已核实 (verified), 部分核实 (partial), or 未核实 (unverified).
+  `codex-desktop-win` is the verified Windows Codex Desktop snapshot, listed
+  directly above Codex CLI (`codex`); it sends that desktop app's `originator`
+  and `User-Agent` instead of keeping the caller's, while a recognized native
+  Codex request still keeps its own version and session metadata.
   When the selected profile matches a recognized native client such as Codex or
   OpenCode, forwarding preserves the client's version and session metadata. In
   particular, the legacy OpenCode 1.x snapshot does not replace native OpenCode
@@ -461,8 +465,10 @@ upstreams:
   New releases on existing channels need no gateway rebuild or restart.
   Checks use fixed public HTTPS sources, including npm, GitHub, extension
   manifests and vendor feeds. Codex CLI and TUI share a release, Desktop tracks
-  macOS, and the VS Code extension may include preview builds. Cursor tracks
-  Windows stable, Trae tracks Windows x64 in China, and WorkBuddy tracks WinGet.
+  macOS for the `codex-desktop` pass-through and Windows for the
+  `codex-desktop-win` snapshot, and the VS Code extension may include preview
+  builds. Cursor tracks Windows stable, Trae tracks Windows x64 in China, and
+  WorkBuddy tracks WinGet.
 - **Send a release reference.** If an upstream supports it, select 在线参考渠道
   in the same policy section. All upstreams using `fluxgate` then send
   `X-Fluxgate-Release-Reference` as `<channel>/<version>` from the first successful

@@ -13,7 +13,7 @@ import (
 // quietly changing what an existing configuration means.
 var supportedClients = []string{
 	"fluxgate",
-	"claude-code", "codex", "openclaw", "pi", "opencode", "ohmyopencode",
+	"claude-code", "codex-desktop-win", "codex", "openclaw", "pi", "opencode", "ohmyopencode",
 	"kilo-code", "roocode", "cline", "crush", "droid", "qwencode", "hermes",
 	"zcode", "qoder", "kimi-code", "craft-agent", "trae", "github-copilot",
 	"workbuddy", "cursor", "deepseek-harness", "mimo-code",
@@ -61,7 +61,7 @@ func TestCatalogMatchesSupportedClients(t *testing.T) {
 }
 
 func TestCatalogPutsStarredClientsFirst(t *testing.T) {
-	for _, id := range []string{"claude-code", "codex"} {
+	for _, id := range []string{"claude-code", "codex-desktop-win", "codex"} {
 		profile, ok := Lookup(id)
 		if !ok {
 			t.Fatalf("starred preset %q is missing", id)
@@ -69,6 +69,46 @@ func TestCatalogPutsStarredClientsFirst(t *testing.T) {
 		if !profile.Starred {
 			t.Fatalf("preset %q should be starred", id)
 		}
+	}
+}
+
+func TestCodexDesktopWindowsPreset(t *testing.T) {
+	ids := IDs()
+	position := make(map[string]int, len(ids))
+	for index, id := range ids {
+		position[id] = index
+	}
+	if position["codex-desktop-win"]+1 != position["codex"] || position["codex"] != 3 {
+		t.Fatalf("catalog order = %v, want the Windows desktop preset directly above Codex CLI", ids[:5])
+	}
+
+	for _, input := range []string{"codex-desktop-win", "Codex Desktop Win", "codex-desktop-windows", "codex-win", "codex-windows", "codex-app-win"} {
+		if got := Normalize(input); got != "codex-desktop-win" {
+			t.Errorf("Normalize(%q) = %q, want codex-desktop-win", input, got)
+		}
+		profile, ok := Lookup(input)
+		if !ok || profile.Confidence != ConfidenceVerified || !profile.Starred {
+			t.Errorf("Lookup(%q) = %+v, %v; want a starred verified preset", input, profile, ok)
+		}
+	}
+
+	headers := Headers("codex-desktop-win")
+	want := map[string]string{
+		"Originator": "Codex Desktop",
+		"User-Agent": "Codex Desktop/0.179.0-alpha.5.1 (Windows 10.0.26100; x86_64) unknown (Codex Desktop; 26.1215.22330)",
+	}
+	if !maps.Equal(headers, want) {
+		t.Fatalf("headers = %v, want %v", headers, want)
+	}
+
+	// A native desktop request keeps its actual build and session metadata, as
+	// it does with the Codex CLI snapshot.
+	native := http.Header{"User-Agent": {"Codex Desktop/0.179.0-alpha.6.2 (Windows 10.0.26200; x86_64) unknown (Codex Desktop; 26.1218.1)"}}
+	if got := ForwardHeaders("codex-desktop-win", native); got != nil {
+		t.Errorf("native Codex Desktop was replaced by the snapshot: %v", got)
+	}
+	if got := ForwardHeaders("codex-desktop-win", http.Header{"User-Agent": {"curl/8.0"}}); !maps.Equal(got, want) {
+		t.Errorf("other clients got %v, want the Windows desktop snapshot %v", got, want)
 	}
 }
 

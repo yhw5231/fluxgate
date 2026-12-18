@@ -60,33 +60,38 @@ const (
 // they mean, so a hand-written configuration and an API call accept the same
 // convenient names the console does.
 var aliases = map[string]string{
-	"claude":          "claude-code",
-	"claudecli":       "claude-code",
-	"anthropic-cli":   "claude-code",
-	"openai-codex":    "codex",
-	"codex-cli":       "codex",
-	"codex-app":       "codex-desktop",
-	"codex-vs-code":   "codex-vscode",
-	"oh-my-pi":        "omp",
-	"grok":            "grok-cli",
-	"roo":             "roocode",
-	"roo-code":        "roocode",
-	"roocline":        "roocode",
-	"kilo":            "kilo-code",
-	"kilocode":        "kilo-code",
-	"qwen":            "qwencode",
-	"qwen-code":       "qwencode",
-	"qwencli":         "qwencode",
-	"kimi":            "kimi-code",
-	"kimicode":        "kimi-code",
-	"copilot":         "github-copilot",
-	"githubcopilot":   "github-copilot",
-	"dsh":             "deepseek-harness",
-	"deepseekharness": "deepseek-harness",
-	"oh-my-opencode":  "ohmyopencode",
-	"mimocode":        "mimo-code",
-	"z-code":          "zcode",
-	"zai":             "zcode",
+	"claude":                "claude-code",
+	"claudecli":             "claude-code",
+	"anthropic-cli":         "claude-code",
+	"openai-codex":          "codex",
+	"codex-cli":             "codex",
+	"codex-app":             "codex-desktop",
+	"codex-app-win":         "codex-desktop-win",
+	"codex-desktop-windows": "codex-desktop-win",
+	"codex-desktop-win32":   "codex-desktop-win",
+	"codex-win":             "codex-desktop-win",
+	"codex-windows":         "codex-desktop-win",
+	"codex-vs-code":         "codex-vscode",
+	"oh-my-pi":              "omp",
+	"grok":                  "grok-cli",
+	"roo":                   "roocode",
+	"roo-code":              "roocode",
+	"roocline":              "roocode",
+	"kilo":                  "kilo-code",
+	"kilocode":              "kilo-code",
+	"qwen":                  "qwencode",
+	"qwen-code":             "qwencode",
+	"qwencli":               "qwencode",
+	"kimi":                  "kimi-code",
+	"kimicode":              "kimi-code",
+	"copilot":               "github-copilot",
+	"githubcopilot":         "github-copilot",
+	"dsh":                   "deepseek-harness",
+	"deepseekharness":       "deepseek-harness",
+	"oh-my-opencode":        "ohmyopencode",
+	"mimocode":              "mimo-code",
+	"z-code":                "zcode",
+	"zai":                   "zcode",
 }
 
 // Normalize renders the canonical form of a profile id: trimmed, lowercased,
@@ -185,7 +190,7 @@ func ForwardHeaders(id string, incoming http.Header) map[string]string {
 	product, _, _ := strings.Cut(strings.ToLower(strings.TrimSpace(incoming.Get("User-Agent"))), "/")
 	product, _, _ = strings.Cut(product, " ")
 	switch id {
-	case "codex":
+	case "codex", "codex-desktop-win":
 		if product == "codex" || strings.HasPrefix(product, "codex_") || strings.HasPrefix(product, "codex-") {
 			return nil
 		}

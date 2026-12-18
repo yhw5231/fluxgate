@@ -63,34 +63,35 @@ func extension(publisher, name string) releaseSource {
 // URLs are fixed here. Never follow links (including download links) from a
 // response, or accept a destination, credentials or headers from the console.
 var releaseSources = map[string]releaseSource{
-	"claude-code":      npm("@anthropic-ai/claude-code"),
-	"codex":            npm("@openai/codex"),
-	"codex-tui":        npm("@openai/codex"),
-	"codex-desktop":    {"https://persistent.oaistatic.com/codex-app-prod/appcast.xml", appcastVersion},
-	"codex-vscode":     extension("openai", "chatgpt"),
-	"openclaw":         npm("openclaw"),
-	"pi":               npm("@earendil-works/pi-coding-agent"),
-	"omp":              npm("@oh-my-pi/pi-coding-agent"),
-	"opencode":         npm("@opencode/cli"),
-	"ohmyopencode":     npm("oh-my-opencode"),
-	"kilo-code":        npm("@kilocode/cli"),
-	"roocode":          github("RooCodeInc/Roo-Code"),
-	"cline":            github("cline/cline"),
-	"crush":            github("charmbracelet/crush"),
-	"droid":            npm("@factory/cli"),
-	"qwencode":         npm("@qwen-code/qwen-code"),
-	"hermes":           github("NousResearch/hermes-agent"),
-	"zcode":            github("zai-org/ZCode"),
-	"qoder":            npm("@qoder-ai/qodercli"),
-	"kimi-code":        npm("@moonshot-ai/kimi-code"),
-	"craft-agent":      github("craft-ai-agents/craft-agents-oss"),
-	"trae":             {"https://api.trae.ai/icube/api/v1/native/version/trae/latest", traeVersion},
-	"github-copilot":   extension("github", "copilot-chat"),
-	"workbuddy":        {"https://api.github.com/repos/microsoft/winget-pkgs/contents/manifests/t/Tencent/WorkBuddy", wingetVersion},
-	"cursor":           {"https://cursor.com/api/download?platform=win32-x64-user&releaseTrack=stable", jsonVersion},
-	"deepseek-harness": npm("@deepseek-ai/dsh"),
-	"mimo-code":        github("XiaomiMiMo/MiMo-Code"),
-	"grok-cli":         {"https://x.ai/cli/stable", func(data []byte) string { return string(data) }},
+	"claude-code":       npm("@anthropic-ai/claude-code"),
+	"codex":             npm("@openai/codex"),
+	"codex-tui":         npm("@openai/codex"),
+	"codex-desktop":     {"https://persistent.oaistatic.com/codex-app-prod/appcast.xml", appcastVersion},
+	"codex-desktop-win": {"https://persistent.oaistatic.com/codex-app-prod/windows-store-update.json", windowsDesktopVersion},
+	"codex-vscode":      extension("openai", "chatgpt"),
+	"openclaw":          npm("openclaw"),
+	"pi":                npm("@earendil-works/pi-coding-agent"),
+	"omp":               npm("@oh-my-pi/pi-coding-agent"),
+	"opencode":          npm("@opencode/cli"),
+	"ohmyopencode":      npm("oh-my-opencode"),
+	"kilo-code":         npm("@kilocode/cli"),
+	"roocode":           github("RooCodeInc/Roo-Code"),
+	"cline":             github("cline/cline"),
+	"crush":             github("charmbracelet/crush"),
+	"droid":             npm("@factory/cli"),
+	"qwencode":          npm("@qwen-code/qwen-code"),
+	"hermes":            github("NousResearch/hermes-agent"),
+	"zcode":             github("zai-org/ZCode"),
+	"qoder":             npm("@qoder-ai/qodercli"),
+	"kimi-code":         npm("@moonshot-ai/kimi-code"),
+	"craft-agent":       github("craft-ai-agents/craft-agents-oss"),
+	"trae":              {"https://api.trae.ai/icube/api/v1/native/version/trae/latest", traeVersion},
+	"github-copilot":    extension("github", "copilot-chat"),
+	"workbuddy":         {"https://api.github.com/repos/microsoft/winget-pkgs/contents/manifests/t/Tencent/WorkBuddy", wingetVersion},
+	"cursor":            {"https://cursor.com/api/download?platform=win32-x64-user&releaseTrack=stable", jsonVersion},
+	"deepseek-harness":  npm("@deepseek-ai/dsh"),
+	"mimo-code":         github("XiaomiMiMo/MiMo-Code"),
+	"grok-cli":          {"https://x.ai/cli/stable", func(data []byte) string { return string(data) }},
 }
 
 func jsonVersion(data []byte) string {
@@ -121,6 +122,20 @@ func appcastVersion(data []byte) string {
 		return ""
 	}
 	return feed.Versions[0]
+}
+
+// windowsDesktopVersion reads the application version published for the
+// Windows desktop app. The manifest's buildVersion is deliberately ignored: it
+// is the four-part MSIX package number, not the three-part releaseVersion the
+// app reports in its client handshake and User-Agent.
+func windowsDesktopVersion(data []byte) string {
+	var release struct {
+		ReleaseVersion string `json:"releaseVersion"`
+	}
+	if json.Unmarshal(data, &release) != nil {
+		return ""
+	}
+	return release.ReleaseVersion
 }
 
 func traeVersion(data []byte) string {

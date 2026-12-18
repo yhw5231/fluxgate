@@ -33,6 +33,22 @@ var profiles = []Profile{
 		Note: "从官方 npm 包 cli.js 内联字符串取证（2.0.0 / 2.1.0 / 2.1.100 三版一致）：UA 模板 claude-cli/<VERSION> (external, <entrypoint>)，entrypoint 默认 cli、后台模式 cli-bg；x-app: cli；anthropic-version 常量 2023-06-01；anthropic-dangerous-direct-browser-access 来自 CLI 以 dangerouslyAllowBrowser:true 构造客户端时 SDK 自动附加；x-stainless-* 由内置 @anthropic-ai/sdk（2.1.100 为 0.81.0）生成，os/arch/runtime-version 随运行环境变化（上面按 Windows + Node 22 取值），retry-count 首次为 0、timeout 取 API_TIMEOUT_MS 默认 600000ms → 600。X-Claude-Code-Session-Id 在真实客户端是进程启动时生成、跨请求固定的会话 id（这里按每请求 UUID 生成）。条件头未写进预设：anthropic-beta 按模型与环境拼装（默认含 claude-code-20250219；OAuth 时加 oauth-2025-04-20；[1m] 模型加 context-1m-2025-08-07；另有 interleaved-thinking-2025-05-14 / fine-grained-tool-streaming-2025-05-14 / context-management-2025-06-27 / redact-thinking-2026-02-12 等）；鉴权为 x-api-key（API key 模式）或 Authorization: Bearer（OAuth 模式），由网关按渠道 key 注入；x-claude-remote-container-id 等仅在容器/远端会话出现。版本说明：最新 2.1.290 已改为平台原生二进制、无 JS 可读，故取 2.1.100 作为可核实版本。",
 	},
 	{
+		ID: "codex-desktop-win", Name: "Codex Desktop Win", Starred: true, Confidence: ConfidenceVerified,
+		Headers: map[string]string{
+			"originator": "Codex Desktop",
+			"User-Agent": "Codex Desktop/0.179.0-alpha.5.1 (Windows 10.0.26100; x86_64) unknown (Codex Desktop; 26.1215.22330)",
+		},
+		Evidence: []string{
+			"https://persistent.oaistatic.com/codex-app-prod/windows-release.json",
+			"https://persistent.oaistatic.com/codex-app-prod/windows-store-update.json",
+			"https://raw.githubusercontent.com/openai/codex/rust-v0.160.1/codex-rs/login/src/auth/default_client.rs",
+			"https://raw.githubusercontent.com/openai/codex/rust-v0.160.1/codex-rs/terminal-detection/src/lib.rs",
+			`C:\Program Files\WindowsApps\OpenAI.Codex_26.1215.2850.0_x64__2p2nqsd0c76g0\app\resources\app.asar → .vite/build/app-server-host.js、early-bootstrap-134-97e327d8de95d3cf.js（Electron 主进程设置 CODEX_INTERNAL_ORIGINATOR_OVERRIDE 并以 clientInfo{name:"Codex Desktop",title:"Codex Desktop",version:hostProcess.getVersion()} 初始化 app-server）`,
+			`C:\Program Files\WindowsApps\OpenAI.Codex_26.1215.2850.0_x64__2p2nqsd0c76g0\app\resources\owl-app.ini（AppVersion=26.1215.22330）与同目录 codex.exe（--version → codex-cli 0.179.0-alpha.5.1）`,
+		},
+		Note: "Windows 版 Codex Desktop（微软商店 MSIX 包 OpenAI.Codex，本机安装包版本 26.1215.2850.0）。从本机安装的官方 Electron 主进程与内置 Rust core 取证并用本地回环上游实测模型请求：主进程启动内置 codex.exe app-server 时设置 CODEX_INTERNAL_ORIGINATOR_OVERRIDE=\"Codex Desktop\"（app-server-host.js 的 e.defaultOriginator??\"Codex Desktop\"），initialize 的 clientInfo 为 name=\"Codex Desktop\"、version=hostProcess.getVersion()（即 owl-app.ini 的 AppVersion 26.1215.22330），内置 core 再把 (clientInfo.name; version) 追加为 UA 后缀。因此桌面 GUI 启动时（不继承 TERM_PROGRAM/WT_SESSION/TERM）静态身份头为 originator: Codex Desktop 与 User-Agent: Codex Desktop/0.179.0-alpha.5.1 (Windows 10.0.26100; x86_64) unknown (Codex Desktop; 26.1215.22330)。模板来自 codex core 的 default_client：{originator}/{CARGO_PKG_VERSION} ({os_type} {os_version}; {arch}) {terminal_token} + 可选后缀；0.179.0-alpha.5.1 是内置 codex.exe 的 CARGO_PKG_VERSION，Windows 10.0.26100 / x86_64 由 os_info 探测，terminal_token 无终端环境取 unknown。渲染进程访问 ChatGPT 后端另有 Codex Desktop/<appVersion> (Windows NT 10.0; x64)，那不是模型推理指纹；app-server 的 codex_desktop 是服务名，也不是 originator。版本随桌面更新或不同 Windows 构建变化，升级后按同格式更新快照。鉴权 Authorization 由网关注入；仅身份头写进预设，会话/请求态头（Session-Id、Thread-Id、X-Client-Request-Id、X-Codex-Window-Id、X-Codex-Turn-Metadata）与特性开关头（X-Codex-Beta-Features、X-Codex-Exclude、X-Codex-Exclude-Stream-Fields）及 Accept 等不写。在线版本查微软商店更新清单 windows-store-update.json 的 releaseVersion（当前 26.1215.22330，与 AppVersion 及 UA 后缀一致，三段式版本才被版本检查接受）；其中的 buildVersion 与 windows-release.json 的 packageVersion 是四段式 MSIX 包版本 26.1215.2850.0，不是客户端指纹里的应用版本。",
+	},
+	{
 		ID: "codex", Name: "Codex CLI", Starred: true, Confidence: ConfidenceVerified,
 		Headers: map[string]string{
 			"originator": "codex_cli_rs",
