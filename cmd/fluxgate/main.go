@@ -200,24 +200,12 @@ func run(parent context.Context, logger *slog.Logger) error {
 	applyRequestTimeout(&configuration, runtime.RequestTimeout)
 	warnResponseHeaderTimeout(logger, cfg, runtime.RequestTimeout)
 
-	baseTransport := http.DefaultTransport.(*http.Transport).Clone()
-	baseTransport.DialContext = trafficMeter.DialContext((&net.Dialer{
+	baseTransport, mediaTransport := newUpstreamTransports(cfg, trafficMeter.DialContext((&net.Dialer{
 		Timeout:   cfg.ConnectTimeout,
 		KeepAlive: 30 * time.Second,
-	}).DialContext)
-	baseTransport.TLSHandshakeTimeout = cfg.TLSHandshakeTimeout
-	baseTransport.ResponseHeaderTimeout = cfg.ResponseHeaderTimeout
-	baseTransport.IdleConnTimeout = cfg.IdleConnTimeout
+	}).DialContext))
 
 	transportPool := proxy.NewTransportPool(baseTransport)
-	// A generation request is answered only when the upstream has produced the
-	// artifact, which is minutes for a video and can easily be longer than the
-	// response-header timeout a chat completion is held to. The media pool carries
-	// the same connection settings with that one bound lifted: what a generation is
-	// bounded by is the gateway's media timeout, applied per request, and a
-	// response-header timeout underneath it would cut the request off first.
-	mediaTransport := baseTransport.Clone()
-	mediaTransport.ResponseHeaderTimeout = 0
 	mediaTransportPool := proxy.NewTransportPool(mediaTransport)
 	// The selector and the resolver are updated in place by a console write
 	// rather than replaced, so a request already in flight finishes with the
@@ -296,18 +284,17 @@ func run(parent context.Context, logger *slog.Logger) error {
 		},
 	}
 	engine := &proxy.Engine{
-		Selector:              selector,
-		Observer:              observer,
-		Client:                &http.Client{Transport: baseTransport},
-		MediaClient:           &http.Client{Transport: mediaTransport},
-		ProxyResolver:         proxyResolver,
-		TransportPool:         transportPool,
-		MediaTransportPool:    mediaTransportPool,
-		StreamIdleTimeout:     cfg.StreamIdleTimeout,
-		ResponseHeaderTimeout: cfg.ResponseHeaderTimeout,
-		Limiter:               concurrencyLimiter,
-		Policy:                cfg.Retry,
-		Failover:              &cfg.Failover,
+		Selector:           selector,
+		Observer:           observer,
+		Client:             &http.Client{Transport: baseTransport},
+		MediaClient:        &http.Client{Transport: mediaTransport},
+		ProxyResolver:      proxyResolver,
+		TransportPool:      transportPool,
+		MediaTransportPool: mediaTransportPool,
+		StreamIdleTimeout:  cfg.StreamIdleTimeout,
+		Limiter:            concurrencyLimiter,
+		Policy:             cfg.Retry,
+		Failover:           &cfg.Failover,
 	}
 	// The runtime policy is the environment's settings with whatever the console
 	// stored on top of them. It is installed once here and again after every
@@ -482,10 +469,35 @@ func applyRequestTimeout(configuration *store.Configuration, fallback time.Durat
 	}
 }
 
-// warnResponseHeaderTimeout reports the two-bound setting that turns a slow model
-// into a failed upstream: a response-header bound expiring underneath the request
-// timeout that was supposed to be the only limit on how long an upstream may take to
-// start answering.
+// newUpstreamTransports builds the ordinary and media connection pools. Both wait
+// for upstream response headers under the attempt's request timeout alone.
+//
+// FLUXGATE_RESPONSE_HEADER_TIMEOUT belonged to a release whose default was 30s.
+// A deployment that copied that .env still carries the value, and as a transport
+// bound it fires underneath the runtime request timeout the operator configured
+// (for example 120s), cancels an upstream that is still thinking, and records the
+// failure as though the upstream had not answered. The per-attempt timeout
+// already covers headers, including the first response byte of a stream, so the
+// independent header bound is not installed. Keeping it off here also means a
+// later console change to the request timeout cannot uncover a dormant bound.
+func newUpstreamTransports(cfg config.Config, dialContext func(context.Context, string, string) (net.Conn, error)) (*http.Transport, *http.Transport) {
+	base := http.DefaultTransport.(*http.Transport).Clone()
+	if dialContext != nil {
+		base.DialContext = dialContext
+	}
+	base.TLSHandshakeTimeout = cfg.TLSHandshakeTimeout
+	base.ResponseHeaderTimeout = 0
+	base.IdleConnTimeout = cfg.IdleConnTimeout
+	// A generation is bounded by the gateway's media timeout instead, so it shares
+	// the connection settings without a shorter bound underneath it.
+	media := base.Clone()
+	return base, media
+}
+
+// warnResponseHeaderTimeout reports a legacy response-header bound that would
+// have turned a slow model into a failed upstream. newUpstreamTransports ignores
+// the value; naming it at startup explains why the deployment's old environment
+// no longer shortens the request timeout configured in the console.
 //
 // The documented default is zero, so a value here came from the deployment's own
 // environment — often one carried over from a release whose default was 30s. Naming
@@ -498,7 +510,7 @@ func warnResponseHeaderTimeout(logger *slog.Logger, cfg config.Config, requestTi
 	logger.Warn("response_header_timeout_below_request_timeout",
 		"response_header_timeout", cfg.ResponseHeaderTimeout.String(),
 		"request_timeout", requestTimeout.String(),
-		"detail", "an upstream slower than the response header timeout is reported as a failed one; set FLUXGATE_RESPONSE_HEADER_TIMEOUT=0 to bound only by FLUXGATE_REQUEST_TIMEOUT",
+		"detail", "the legacy response header timeout is ignored; waiting for upstream headers is bounded only by the configured request timeout, so remove FLUXGATE_RESPONSE_HEADER_TIMEOUT from the deployment environment",
 	)
 }
 

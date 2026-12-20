@@ -38,7 +38,9 @@ const (
 	// timeout already bounds how long the upstream may take to start answering,
 	// and a second, shorter bound underneath it cut requests off before that
 	// timeout could apply — the upstream then saw a canceled request while the
-	// gateway was still waiting as intended.
+	// gateway was still waiting as intended. The value is retained only so an
+	// older deployment environment loads and can be reported; the production
+	// transports do not install it.
 	defaultResponseHeaderTimeout = 0
 	defaultIdleConnTimeout       = 90 * time.Second
 	defaultReadHeaderTimeout     = 10 * time.Second
@@ -68,9 +70,13 @@ type Config struct {
 	StreamKeepAlive time.Duration
 	// MediaRequestTimeout bounds one generation request — an image or a video —
 	// whose upstream works longer than a chat completion takes to answer.
-	MediaRequestTimeout   time.Duration
-	ConnectTimeout        time.Duration
-	TLSHandshakeTimeout   time.Duration
+	MediaRequestTimeout time.Duration
+	ConnectTimeout      time.Duration
+	TLSHandshakeTimeout time.Duration
+	// ResponseHeaderTimeout is the legacy, optional response-header bound read
+	// from the environment for compatibility. The production transports ignore
+	// it so the runtime request timeout is the one authority for how long an
+	// upstream may take to answer; setting it never shortens that timeout.
 	ResponseHeaderTimeout time.Duration
 	IdleConnTimeout       time.Duration
 	ReadHeaderTimeout     time.Duration

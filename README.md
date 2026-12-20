@@ -1412,9 +1412,9 @@ Proxy errors use the OpenAI error envelope with a `code` field:
 - `502 upstream_unavailable`: every attempt against the selected channels
   failed. The response carries the last upstream status.
 - `504 upstream_timeout`: a bound of the gateway's own expired before the upstream
-  answered — `FLUXGATE_REQUEST_TIMEOUT` for a whole attempt, or
-  `FLUXGATE_RESPONSE_HEADER_TIMEOUT` when that bound is configured. The message
-  names the bound that expired, so a timeout is not read as an upstream fault.
+  answered — `FLUXGATE_REQUEST_TIMEOUT` for a whole attempt, including waiting
+  for response headers, or the media timeout for a generation. The message names
+  the bound that expired, so a timeout is not read as an upstream fault.
 - `504 upstream_silent`: a streamed answer went quiet for longer than
   `FLUXGATE_STREAM_IDLE_TIMEOUT`, or the upstream never started answering it.
 - `499 client_canceled`: the caller closed the connection while the upstream was
@@ -1469,11 +1469,10 @@ Two things are different for a generation, and both are about time:
 - **It is bounded by `FLUXGATE_MEDIA_REQUEST_TIMEOUT` (default `10m`), not by
   `FLUXGATE_REQUEST_TIMEOUT`.** An image or video upstream answers only once it has
   produced the artifact, which routinely outlives the few minutes a chat completion
-  is given. A generation is also dispatched over a connection that does not apply
-  `FLUXGATE_RESPONSE_HEADER_TIMEOUT`, so a slow image is not cut off as if the
-  upstream had gone silent. This covers `POST /v1/images/*`, `POST /v1/videos`, and
-  the follow-up requests below — including the artifact download, which is a
-  multi-megabyte transfer.
+  is given. Like an ordinary attempt, it is not held to a separate response-header
+  bound, so a slow image is not cut off as if the upstream had gone silent. This
+  covers `POST /v1/images/*`, `POST /v1/videos`, and the follow-up requests below —
+  including the artifact download, which is a multi-megabyte transfer.
 - **A video is created asynchronously.** `POST /v1/videos` answers with the job the
   upstream has started, and the client polls `GET /v1/videos/{id}` until it is
   done, then downloads `GET /v1/videos/{id}/content`.
@@ -1935,16 +1934,15 @@ removes its entry rather than storing one.
   `FLUXGATE_REQUEST_TIMEOUT`.
 - `FLUXGATE_CONNECT_TIMEOUT`: TCP connection timeout. Default: `10s`.
 - `FLUXGATE_TLS_HANDSHAKE_TIMEOUT`: TLS handshake timeout. Default: `10s`.
-- `FLUXGATE_RESPONSE_HEADER_TIMEOUT`: Upstream response-header timeout. Default:
-  `0`, which disables it. The per-attempt request timeout already bounds how long
-  the upstream may take to start answering; a second, shorter bound underneath it
-  cut requests off before that one could apply, and the upstream then recorded a
-  canceled request while the gateway was still waiting. Set it only to impose a
-  bound on the response header alone. A value shorter than
-  `FLUXGATE_REQUEST_TIMEOUT` is logged at startup (`response_header_timeout_below_request_timeout`)
-  and recorded as a `504 upstream_timeout` failure naming that bound, because a
-  model that is still thinking when it expires is otherwise mistaken for a failed
-  upstream.
+- `FLUXGATE_RESPONSE_HEADER_TIMEOUT`: Retired compatibility setting. The
+  per-attempt `FLUXGATE_REQUEST_TIMEOUT` — or the runtime value changed live in
+  the console — is the only bound on how long an upstream may take to start
+  answering, including waiting for response headers. An older deployment
+  environment that still carries the former `30s` default no longer cuts a slow
+  model off at thirty seconds: the value is ignored by the upstream transports,
+  and a value shorter than `FLUXGATE_REQUEST_TIMEOUT` is logged at startup as
+  `response_header_timeout_below_request_timeout` so it can be removed. Keeping
+  `FLUXGATE_RESPONSE_HEADER_TIMEOUT=0s` in new environments remains harmless.
 - `FLUXGATE_IDLE_CONN_TIMEOUT`: Upstream idle connection timeout. Default: `90s`.
 - `FLUXGATE_READ_HEADER_TIMEOUT`: Downstream request-header timeout. Default: `10s`.
 - `FLUXGATE_READ_TIMEOUT`: Downstream request read timeout. Default: `30s`.
