@@ -988,10 +988,9 @@ func TestUpstreamAddressIsCompletedInTheForm(t *testing.T) {
 	}
 }
 
-// A channel renames itself upstream, so asking for the model list again has to
-// rebuild it from the answer: an entry the upstream now lists under another name
-// is re-pointed at that name instead of keeping the one it was picked under, a
-// model the upstream has just gained is left unchecked — a selection is a route,
+// Each exact upstream id gets its own row, and asking for the list again refreshes
+// those rows without collapsing ids that happen to share a canonical public name.
+// A model the upstream has just gained is left unchecked — a selection is a route,
 // and a name that merely appeared is not the operator asking for it — and one it
 // no longer lists is kept, marked and deselected rather than dropped or left
 // routed to. 全选 and 反选 are there for picking a whole listing at once, and they
@@ -1003,8 +1002,9 @@ func TestConsoleRebuildsTheModelListOnEveryFetch(t *testing.T) {
 		"function applyListing(",
 		"function refreshEntry(",
 		"var listing = applyListing(models)",
-		// 刷新按实际的上游模型匹配，保留客户端使用的别名。
-		"canonicalModelName(entry.target || entry.name)",
+		// 刷新按每一行实际代表的上游原始 ID 匹配，不因规范名相同而归并。
+		"var source = entry.listed",
+		"Object.prototype.hasOwnProperty.call(seen, source)",
 		"canonicalModelName(entry.target) === canonicalModelName(entry.listed)",
 		// 上游新增的模型按未勾选处理，上游不再提供的取消勾选并标出。
 		"addModel(spelling, false, '')",
@@ -1021,26 +1021,22 @@ func TestConsoleRebuildsTheModelListOnEveryFetch(t *testing.T) {
 	}
 }
 
-// A platform that serves its models from channel groups lists them as
-// "cn:<model>", so the console has to file such a model under the name after the
-// colon and carry the group's spelling as the name to send: the group names the
-// line that serves the model, and the operator picks a model rather than one of a
-// platform's groups.
-func TestConsoleReadsAChannelGroupAsTheLine(t *testing.T) {
+// A platform may list the same canonical model with several group/variant ids.
+// Keep a row per exact upstream id, while defaulting the configured model name to
+// the canonical name and carrying the original id in the upstream mapping field.
+func TestConsoleKeepsDistinctUpstreamModelIDs(t *testing.T) {
 	script := consoleScript(t)
 
 	for _, wanted := range []string{
-		// 第一个冒号前是渠道分组，冒号后面才是模型。
+		// 同规范名的上游条目也分别保存为列表行。
+		"rows.filter(function (entry) { return entry.key === key; })[0]",
+		"key: key, name: exposed, listed: source",
+		"return left.listed < right.listed",
+		// 默认配置名仍按规范名，原始上游 ID 保存在转发目标中。
 		"var group = name.indexOf(':')",
 		"name = name.slice(group + 1)",
-		// 表单里说清楚模型名与「上游模型名」各填什么。
-		"cn:deepseek-v4.1-flash",
-		"「上游模型名」自动填",
-		// 同一个模型的另一种分组写法留在行里，operator 才知道还有别的可选。
-		"entry.spellings",
-		"（上游另有 ",
-		// 记录条数与模型个数不同时说清楚是按分组归并的。
-		"按渠道分组归并后是 ",
+		"if (!target && exposed !== listed) { target = listed; }",
+		"去除空白和重复 ID 后显示 ",
 	} {
 		if !strings.Contains(script, wanted) {
 			t.Errorf("console script is missing %q", wanted)

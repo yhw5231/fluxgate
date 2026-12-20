@@ -5008,7 +5008,8 @@
     var storedModels = parseJSON(row ? row.models : null);
     if (Array.isArray(storedModels)) {
       storedModels.forEach(function (name) {
-        addModel(String(name), true, mappingTarget(storedMapping, name));
+        var target = mappingTarget(storedMapping, name);
+        addModel(String(name), true, target, 'configured:' + canonicalModelName(String(name)));
       });
     }
     var toolbar = element('div', 'picker-toolbar');
@@ -5028,12 +5029,18 @@
     var bulk = element('div', 'picker-bulk');
     var selectAllButton = busyButton('btn btn-ghost btn-small', '全选');
     selectAllButton.addEventListener('click', function () {
-      visibleRows().forEach(function (entry) { entry.checked = true; });
+      visibleRows().forEach(function (entry) {
+        entry.checked = true;
+        if (entry.unlisted) { entry.wasCheckedWhenUnlisted = true; }
+      });
       paint();
     });
     var invertButton = busyButton('btn btn-ghost btn-small', '反选');
     invertButton.addEventListener('click', function () {
-      visibleRows().forEach(function (entry) { entry.checked = !entry.checked; });
+      visibleRows().forEach(function (entry) {
+        entry.checked = !entry.checked;
+        if (entry.unlisted) { entry.wasCheckedWhenUnlisted = entry.checked; }
+      });
       paint();
     });
     bulk.appendChild(selectAllButton);
@@ -5068,7 +5075,8 @@
     manualButton.addEventListener('click', function () {
       var name = manualInput.value.trim();
       if (!name) { return; }
-      addModel(name, true, manualTarget.value.trim());
+      var target = manualTarget.value.trim();
+      addModel(name, true, target, 'upstream:' + (target || name));
       manualInput.value = '';
       manualTarget.value = '';
       filter = '';
@@ -5087,32 +5095,34 @@
 
     paint();
 
-    /* addModel files a model under the name it is exposed by, which is its
-     * canonical form: the same model listed by another upstream as
-     * "cline-free/deepseek-v4.1-flash:free" is one entry, a platform that serves
-     * it from a channel group files it as "deepseek-v4.1-flash" rather than as
-     * "cn:deepseek-v4.1-flash", and the spelling this upstream uses is carried
-     * as the name to send it. */
-    function addModel(name, checked, target) {
+    /* addModel keeps one picker row for each exact upstream spelling. The
+     * configured model name still defaults to its canonical public name, while
+     * listed records the exact id that this row sends upstream. Distinct source
+     * ids can therefore appear as separate choices even when their default
+     * configured names are the same. */
+    function addModel(name, checked, target, rowKey) {
       var listed = String(name || '').trim();
       if (!listed) { return; }
       var exposed = canonicalModelName(listed);
+      if (!exposed) { return; }
       if (!target && exposed !== listed) { target = listed; }
-      var existing = rows.filter(function (entry) { return entry.name === exposed; })[0];
+      var source = target || listed;
+      var key = rowKey || 'upstream:' + source;
+      var existing = rows.filter(function (entry) { return entry.key === key; })[0];
       if (existing) {
         if (checked) { existing.checked = true; }
         if (target && !existing.target) { existing.target = target; }
-        if (existing.spellings.indexOf(listed) < 0) { existing.spellings.push(listed); }
         return false;
       }
       var entry = {
-        name: exposed, listed: target || listed, checked: checked === true, target: target || '', unlisted: false,
-        // spellings are the ways the upstream writes this model — its channel
-        // groups, for a platform that serves it from more than one.
-        spellings: [target || listed]
+        key: key, name: exposed, listed: source, checked: checked === true, target: target || '', unlisted: false
       };
       rows.push(entry);
-      rows.sort(function (left, right) { return left.name < right.name ? -1 : (left.name > right.name ? 1 : 0); });
+      rows.sort(function (left, right) {
+        if (left.name !== right.name) { return left.name < right.name ? -1 : 1; }
+        if (left.listed !== right.listed) { return left.listed < right.listed ? -1 : 1; }
+        return left.key < right.key ? -1 : (left.key > right.key ? 1 : 0);
+      });
       return true;
     }
 
@@ -5137,21 +5147,12 @@
       return changed;
     }
 
-    /* applyListing rebuilds the list from a probe. Every model the upstream lists
-     * now is filed under its canonical name with the spelling the upstream uses
-     * now, so a channel that renamed itself stops being asked for by its old
-     * name. A model the upstream has just gained stays as it was found, which is
-     * unchecked: a selection is a route, and a name that merely appeared in the
-     * answer is not the operator asking for it — 全选 and 反选 are there for the
-     * times a whole new listing is wanted. One the upstream no longer lists is
-     * kept and marked but deselected, because a selection that is left on is a
-     * route that cannot be reached. What the operator chose for a model the
-     * upstream keeps listing is left alone.
-     *
-     * Every spelling of one model is remembered, so a model a platform serves
-     * from two channel groups says so in its row: one entry carries one name to
-     * send, and the group it does not carry is a choice the operator has to be
-     * able to see.
+    /* applyListing rebuilds the list from a probe, matching each row by the exact
+     * upstream id it represents. A newly listed id gets its own unchecked row,
+     * even when another id has the same canonical configured name. An id no
+     * longer listed is kept and marked but deselected, because a selection that
+     * is left on is a route that cannot be reached. What the operator chose for
+     * an id the upstream keeps listing is left alone.
      *
      * Returns what changed, for the message the probe reports itself with. */
     function applyListing(models) {
@@ -5161,48 +5162,40 @@
       var returned = 0;
       models.forEach(function (name) {
         var spelling = String(name || '').trim();
-        if (!spelling) { return; }
-        var exposed = canonicalModelName(spelling);
-        if (!exposed) { return; }
-        if (seen[exposed]) {
-          if (seen[exposed].indexOf(spelling) < 0) { seen[exposed].push(spelling); }
-          return;
-        }
-        seen[exposed] = [spelling];
+        if (!spelling || !canonicalModelName(spelling)) { return; }
+        if (Object.prototype.hasOwnProperty.call(seen, spelling)) { return; }
+        seen[spelling] = true;
       });
       var unlisted = 0;
       var covered = Object.create(null);
       rows.forEach(function (entry) {
-        // 获取列表按实际发往上游的名字匹配，客户端使用的别名不必出现在上游列表里。
-        var identity = canonicalModelName(entry.target || entry.name);
-        var spellings = seen[identity];
-        entry.spellings = spellings || [entry.listed];
-        if (!spellings) {
+        // 行对应的是保存的上游原始 ID，而不是从它规范化出来的公开模型名。
+        var source = entry.listed;
+        if (!Object.prototype.hasOwnProperty.call(seen, source)) {
+          if (!entry.unlisted) { entry.wasCheckedWhenUnlisted = entry.checked === true; }
           entry.unlisted = true;
           entry.checked = false;
           unlisted += 1;
           return;
         }
-        covered[identity] = true;
-        // 上一次没列出、这次又出现的模型恢复勾选：它在原来启用的列表里，当时的取消
-        // 勾选是探测做的，不是 operator 选的。
+        covered[source] = true;
+        // 上一次没列出、这次又出现的模型只恢复它自己之前的勾选状态；不同原始 ID
+        // 即使默认配置名相同，也不能因刷新而一并勾选。
         var returning = entry.unlisted === true;
-        if (refreshEntry(entry, spellings[0])) { refreshed += 1; }
+        if (refreshEntry(entry, source)) { refreshed += 1; }
         if (returning) {
-          entry.checked = true;
-          returned += 1;
+          entry.checked = entry.wasCheckedWhenUnlisted === true;
+          if (entry.checked) { returned += 1; }
+          delete entry.wasCheckedWhenUnlisted;
         }
       });
-      Object.keys(seen).forEach(function (identity) {
-        if (covered[identity]) { return; }
-        var spelling = seen[identity][0];
+      Object.keys(seen).forEach(function (spelling) {
+        if (covered[spelling]) { return; }
         if (addModel(spelling, false, '')) { added += 1; }
-        var entry = rows.filter(function (candidate) { return candidate.name === identity; })[0];
-        if (entry) { entry.spellings = seen[identity]; }
       });
       return {
         refreshed: refreshed, unlisted: unlisted, added: added, returned: returned,
-        // 这次列表归并出多少个模型，与上游返回的记录条数不同就在于渠道分组。
+        // 去除空白和完全重复 ID 后，剩余的是逐条显示的上游模型数。
         models: Object.keys(seen).length
       };
     }
@@ -5232,6 +5225,7 @@
         box.setAttribute('aria-label', '选择模型 ' + entry.name);
         box.addEventListener('change', function () {
           entry.checked = box.checked;
+          if (entry.unlisted) { entry.wasCheckedWhenUnlisted = entry.checked; }
           updateStatus();
         });
         line.appendChild(box);
@@ -5258,15 +5252,6 @@
           // 自己勾选的模型被改掉了。
           label.title = '上游列出的名字：' + entry.listed;
           label.appendChild(element('span', 'model-listed', '（上游写法 ' + entry.listed + '）'));
-        }
-        // 同一个模型由多个渠道分组提供时，一条只带走一个上游模型名；另一种写法
-        // 必须看得见，否则 operator 不知道还有别的分组可选。
-        var others = (entry.spellings || []).filter(function (spelling) {
-          return spelling !== entry.listed && spelling !== entry.target;
-        });
-        if (others.length > 0) {
-          label.title = (label.title ? label.title + '；' : '') + '上游还列出的写法：' + others.join('、');
-          label.appendChild(element('span', 'model-listed', '（上游另有 ' + others.join('、') + '）'));
         }
         if (entry.unlisted) {
           // 上一次获取模型时上游没有列出它：条目留着，但要说清楚，否则 operator
@@ -5346,8 +5331,8 @@
           var summary = '上游返回 ' + models.length + ' 个模型' +
             (endpoint ? '（来自 ' + endpoint + '）' : '') + '。';
           if (listing.models < models.length) {
-            // 同一个模型由多个渠道分组提供时，记录条数比模型个数多。
-            summary += '按渠道分组归并后是 ' + listing.models + ' 个模型。';
+            // 仅对空白项或完全相同的 ID 去重，不按前后缀合并。
+            summary += '去除空白和重复 ID 后显示 ' + listing.models + ' 个模型。';
           }
           if (listing.added > 0) {
             // 新增的模型不再默认勾选：不说清楚的话，抓完列表看见勾选数没变会以为

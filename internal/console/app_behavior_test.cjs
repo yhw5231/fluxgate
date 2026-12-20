@@ -752,31 +752,62 @@ function testManualModelAcceptsBothNames() {
     'omitting the upstream name keeps the existing normalization behavior');
 }
 
-async function testModelListingPreservesAliases() {
+async function testModelListingKeepsEachUpstreamIdSeparate() {
   const harness = modelPicker(null);
   const { picker } = harness;
-  await listModels(harness, ['cn:deepseek-v4.1-flash', 'global:deepseek-v4.1-flash', 'gpt-4.1']);
-  assert.equal(modelLines(picker).length, 2, 'channel groups share a model');
+  await listModels(harness, [
+    'cn:deepseek-v4.1-flash', 'global:deepseek-v4.1-flash',
+    'cline-free/deepseek-v4.1-flash:free', 'deepseek-v4.1-flash:thinking',
+    'gpt-4.1', 'gpt-4.1'
+  ]);
+  assert.equal(modelLines(picker).length, 5, 'different prefixes and suffixes each get a row; exact duplicates do not');
   assert.deepEqual(pickerValues(picker).models, [], 'newly fetched models start unchecked');
-  const deepseek = modelLines(picker)[0];
-  editInput(deepseek.name, 'public-deepseek');
-  deepseek.box.checked = true; deepseek.box.listeners.change();
-  await listModels(harness, ['global:deepseek-v4.1-flash', 'gpt-4.1', 'new-model']);
-  assert.equal(modelLines(picker).length, 3, 'refresh does not add a second row for the renamed model');
-  assert.deepEqual(pickerValues(picker), {
-    models: ['public-deepseek'], model_mapping: { 'public-deepseek': 'global:deepseek-v4.1-flash' }
+  const deepseekRows = modelLines(picker).filter(line => line.name.value === 'deepseek-v4.1-flash');
+  assert.equal(deepseekRows.length, 4, 'rows keep the same default canonical name without being merged');
+  assert.deepEqual(deepseekRows.map(line => line.target.value).sort(), [
+    'cline-free/deepseek-v4.1-flash:free', 'cn:deepseek-v4.1-flash',
+    'deepseek-v4.1-flash:thinking', 'global:deepseek-v4.1-flash'
+  ].sort());
+  deepseekRows[0].box.checked = true; deepseekRows[0].box.listeners.change();
+  deepseekRows[1].box.checked = true; deepseekRows[1].box.listeners.change();
+  assert.throws(() => pickerValues(picker), error => /重复/.test(error.message),
+    'two rows with the same default configured name cannot be submitted together');
+  deepseekRows[1].box.checked = false; deepseekRows[1].box.listeners.change();
+  editInput(deepseekRows[0].name, 'public-deepseek-cline');
+  editInput(deepseekRows[1].name, 'public-deepseek-cn');
+  deepseekRows[1].box.checked = true; deepseekRows[1].box.listeners.change();
+  await listModels(harness, [
+    'cn:deepseek-v4.1-flash', 'global:deepseek-v4.1-flash',
+    'cline-free/deepseek-v4.1-flash:free', 'deepseek-v4.1-flash:thinking',
+    'gpt-4.1', 'new-model'
+  ]);
+  assert.equal(modelLines(picker).length, 6, 'refresh preserves separate rows and adds each new id');
+  const refreshedValues = pickerValues(picker);
+  assert.deepEqual(refreshedValues.models.slice().sort(), ['public-deepseek-cline', 'public-deepseek-cn']);
+  assert.deepEqual(refreshedValues.model_mapping, {
+    'public-deepseek-cline': 'cline-free/deepseek-v4.1-flash:free',
+    'public-deepseek-cn': 'cn:deepseek-v4.1-flash'
   });
-  await listModels(harness, ['gpt-4.1']);
-  assert.deepEqual(pickerValues(picker).models, [], 'missing upstream models are deselected');
+  await listModels(harness, ['gpt-4.1', 'new-model']);
+  assert.deepEqual(pickerValues(picker).models, [], 'missing upstream ids are individually deselected');
   assert.match(picker.wrapper.textContent, /上游未列出/);
-  await listModels(harness, ['cn:deepseek-v4.1-flash', 'gpt-4.1']);
+  await listModels(harness, [
+    'cn:deepseek-v4.1-flash', 'global:deepseek-v4.1-flash',
+    'cline-free/deepseek-v4.1-flash:free', 'deepseek-v4.1-flash:thinking', 'gpt-4.1', 'new-model'
+  ]);
   const values = pickerValues(picker);
-  assert.deepEqual(values.models, ['public-deepseek'], 'a returning model restores its alias and selection');
+  assert.deepEqual(values.models.slice().sort(), ['public-deepseek-cline', 'public-deepseek-cn'], 'each returning id restores its own selection');
   const reopened = modelPicker(values);
-  await listModels(reopened, ['global:deepseek-v4.1-flash']);
-  assert.deepEqual(pickerValues(reopened.picker), {
-    models: ['public-deepseek'], model_mapping: { 'public-deepseek': 'global:deepseek-v4.1-flash' }
-  }, 'saved aliases are matched to their upstream model when reopened');
+  await listModels(reopened, [
+    'cn:deepseek-v4.1-flash', 'cline-free/deepseek-v4.1-flash:free'
+  ]);
+  const reopenedValues = pickerValues(reopened.picker);
+  assert.deepEqual(reopenedValues.models.slice().sort(), ['public-deepseek-cline', 'public-deepseek-cn'],
+    'saved configured names map to their own exact upstream ids when reopened');
+  assert.deepEqual(reopenedValues.model_mapping, {
+    'public-deepseek-cline': 'cline-free/deepseek-v4.1-flash:free',
+    'public-deepseek-cn': 'cn:deepseek-v4.1-flash'
+  });
 }
 
 // The circuit table is the reporter of the blank-column bug: every recorded
@@ -1012,7 +1043,7 @@ async function testProbeDiagnostics() {
   testHelpAndEditor();
   testModelNamesAreEditable();
   testManualModelAcceptsBothNames();
-  await testModelListingPreservesAliases();
+  await testModelListingKeepsEachUpstreamIdSeparate();
   testRequestPager();
   testRequestFailureBadges();
   await testRequestReasoning();
