@@ -21,6 +21,12 @@ func TestDefaultProductionSettings(t *testing.T) {
 	if cfg.MaxRequestBodyBytes != 48<<20 {
 		t.Fatalf("MaxRequestBodyBytes = %d, want 48 MiB", cfg.MaxRequestBodyBytes)
 	}
+	if !cfg.SecretShield {
+		t.Fatal("SecretShield = false, want enabled by default")
+	}
+	if !cfg.SecretShieldGuidance {
+		t.Fatal("SecretShieldGuidance = false, want enabled by default")
+	}
 	if cfg.RequestTimeout != 120*time.Second || cfg.Policy().RequestTimeout != 120*time.Second {
 		t.Fatalf("request timeout = %s / policy %s, want 120s", cfg.RequestTimeout, cfg.Policy().RequestTimeout)
 	}
@@ -76,6 +82,8 @@ func TestLoadOverridesProductionSettings(t *testing.T) {
 	t.Setenv("FLUXGATE_DATABASE_PATH", "test.db")
 	t.Setenv("FLUXGATE_TRAFFIC_TIMEZONE", "America/New_York")
 	t.Setenv("FLUXGATE_MAX_BODY_BYTES", "4096")
+	t.Setenv("FLUXGATE_SECRET_SHIELD", "false")
+	t.Setenv("FLUXGATE_SECRET_SHIELD_GUIDANCE", "false")
 	t.Setenv("FLUXGATE_REQUEST_TIMEOUT", "45s")
 	t.Setenv("FLUXGATE_MEDIA_REQUEST_TIMEOUT", "7m")
 	t.Setenv("FLUXGATE_CONNECT_TIMEOUT", "2s")
@@ -102,6 +110,12 @@ func TestLoadOverridesProductionSettings(t *testing.T) {
 	}
 	if cfg.TrafficTimezone != "America/New_York" {
 		t.Fatalf("traffic timezone = %q", cfg.TrafficTimezone)
+	}
+	if cfg.SecretShield {
+		t.Fatal("SecretShield = true, want environment override false")
+	}
+	if cfg.SecretShieldGuidance {
+		t.Fatal("SecretShieldGuidance = true, want environment override false")
 	}
 	if cfg.Address != "127.0.0.1:9090" || cfg.DatabasePath != "test.db" || cfg.MaxRequestBodyBytes != 4096 {
 		t.Fatalf("basic overrides not loaded: %#v", cfg)

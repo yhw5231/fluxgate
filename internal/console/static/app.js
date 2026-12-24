@@ -2969,6 +2969,9 @@
     setEmptyText(els.requestsEmpty, 'requests', emptyRequestsText());
 
     var columns = ['时间', '结果', '模型', '推理等级', '线路', '尝试', '耗时', '说明', ''];
+    // 每列的宽度由样式表按这些类名固定，不随这一页记录的内容伸缩。
+    var columnClasses = ['col-time', 'col-result', 'col-model', 'col-reasoning', 'col-line',
+      'col-attempts', 'col-duration', 'col-note', 'col-actions'];
     // 线路和尝试是排查故障时一起读的两列，各自的表头说明它记的是什么：路径只记
     // 真正发过请求的线路，尝试是发到上游的次数。
     var columnTitles = {
@@ -2982,11 +2985,12 @@
       els.requestsTable.insertBefore(head, els.requestsTable.firstChild);
     }
     var headerRow = document.createElement('tr');
-    columns.forEach(function (label) {
+    columns.forEach(function (label, index) {
       var th = document.createElement('th');
       th.textContent = label;
-      if (label === '尝试' || label === '耗时') { th.className = 'num'; }
-      if (label === '') { th.className = 'actions'; }
+      th.className = columnClasses[index];
+      if (label === '尝试' || label === '耗时') { th.className += ' num'; }
+      if (label === '') { th.className += ' actions'; }
       if (columnTitles[label]) { th.title = columnTitles[label]; }
       headerRow.appendChild(th);
     });
@@ -3003,7 +3007,7 @@
       if (expanded) { row.classList.add('is-expanded'); }
 
       var timeCell = document.createElement('td');
-      timeCell.className = 'toggle-cell';
+      timeCell.className = 'toggle-cell col-time';
       timeCell.appendChild(expandCaret(expanded, '请求 ' + text(record.request_id)));
       var clock = element('span', 'cell-strong mono', formatClock(record.at));
       // The exact timestamp and the request id a client can quote stay reachable
@@ -3012,13 +3016,16 @@
       timeCell.appendChild(clock);
       row.appendChild(timeCell);
 
-      cell(row, requestResultCell(record));
-      cell(row, record.model ? element('span', 'mono', record.model) : element('span', 'cell-muted', '—'));
-      cell(row, requestReasoningCell(record));
-      cell(row, requestLineSummary(record.attempts));
-      cell(row, String(record.attempts ? record.attempts.length : 0), 'num');
-      cell(row, formatMilliseconds(record.duration_ms), 'num');
-      cell(row, requestNote(record));
+      cell(row, requestResultCell(record), 'col-result');
+      var model = record.model ? element('span', 'mono', record.model) : element('span', 'cell-muted', '—');
+      // 模型名在定宽列里放不下时截断，悬停仍能看到全名。
+      if (record.model) { model.title = String(record.model); }
+      cell(row, model, 'col-model');
+      cell(row, requestReasoningCell(record), 'col-reasoning');
+      cell(row, requestLineSummary(record.attempts), 'col-line');
+      cell(row, String(record.attempts ? record.attempts.length : 0), 'num col-attempts');
+      cell(row, formatMilliseconds(record.duration_ms), 'num col-duration');
+      cell(row, requestNote(record), 'col-note');
 
       row.appendChild(expandActionCell('requests', key, expanded, renderRequests));
       els.requestsBody.appendChild(row);

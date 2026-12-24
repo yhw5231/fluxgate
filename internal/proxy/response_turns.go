@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"io"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -41,16 +42,20 @@ func newResponseTurnStore() *responseTurnStore {
 	return &responseTurnStore{entries: make(map[string]responseTurnEntry)}
 }
 
-func responseTurnKey(responseID string) string {
-	identity := sha256.Sum256([]byte(responseID))
+func responseTurnKeyForClient(clientID int64, responseID string) string {
+	identity := sha256.Sum256([]byte(strconv.FormatInt(clientID, 10) + "\x00" + responseID))
 	return hex.EncodeToString(identity[:])
 }
 
 func (s *responseTurnStore) get(credentialKey, responseID string, now time.Time) (int, bool) {
+	return s.getForClient(0, credentialKey, responseID, now)
+}
+
+func (s *responseTurnStore) getForClient(clientID int64, credentialKey, responseID string, now time.Time) (int, bool) {
 	if s == nil || credentialKey == "" || responseID == "" {
 		return 0, false
 	}
-	key := responseTurnKey(responseID)
+	key := responseTurnKeyForClient(clientID, responseID)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	entry, ok := s.entries[key]
@@ -61,16 +66,22 @@ func (s *responseTurnStore) get(credentialKey, responseID string, now time.Time)
 		delete(s.entries, key)
 		return 0, false
 	}
+	entry.expires = now.Add(responseTurnTTL)
+	s.entries[key] = entry
 	return entry.turns, true
 }
 
 func (s *responseTurnStore) getOrigin(responseID string, now time.Time) (string, bool) {
+	return s.getOriginForClient(0, responseID, now)
+}
+
+func (s *responseTurnStore) getOriginForClient(clientID int64, responseID string, now time.Time) (string, bool) {
 	if s == nil || responseID == "" {
 		return "", false
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	key := responseTurnKey(responseID)
+	key := responseTurnKeyForClient(clientID, responseID)
 	entry, ok := s.entries[key]
 	if !ok || !now.Before(entry.expires) {
 		if ok {
@@ -78,6 +89,8 @@ func (s *responseTurnStore) getOrigin(responseID string, now time.Time) (string,
 		}
 		return "", false
 	}
+	entry.expires = now.Add(responseTurnTTL)
+	s.entries[key] = entry
 	return entry.channelID, entry.channelID != ""
 }
 
@@ -87,6 +100,10 @@ func hashResponseCredential(credentialKey string) string {
 }
 
 func (s *responseTurnStore) set(credentialKey, responseID, channelID string, turns int, now time.Time) {
+	s.setForClient(0, credentialKey, responseID, channelID, turns, now)
+}
+
+func (s *responseTurnStore) setForClient(clientID int64, credentialKey, responseID, channelID string, turns int, now time.Time) {
 	if s == nil || credentialKey == "" || responseID == "" || channelID == "" || turns < 0 {
 		return
 	}
@@ -108,7 +125,14 @@ func (s *responseTurnStore) set(credentialKey, responseID, channelID string, tur
 			break
 		}
 	}
-	s.entries[responseTurnKey(responseID)] = responseTurnEntry{
+	key := responseTurnKeyForClient(clientID, responseID)
+	if existing, found := s.entries[key]; found && (existing.channelID != channelID || existing.credentialKey != hashResponseCredential(credentialKey)) {
+		// Duplicate provider IDs across channels/accounts are ambiguous. Retain a
+		// non-origin tombstone so future requests fail closed.
+		s.entries[key] = responseTurnEntry{expires: now.Add(responseTurnTTL)}
+		return
+	}
+	s.entries[key] = responseTurnEntry{
 		turns: turns, channelID: channelID, credentialKey: hashResponseCredential(credentialKey), expires: now.Add(responseTurnTTL),
 	}
 }
@@ -125,16 +149,21 @@ type responseTurnCapture struct {
 	stream        bool
 	prefix        []byte
 	captured      bool
+	onResponseID  func(channelID, responseID string)
+	clientID      int64
 }
 
-func captureResponseTurns(body io.ReadCloser, contentType, credentialKey, channelID string, turns int, store *responseTurnStore) io.ReadCloser {
+func captureResponseTurns(body io.ReadCloser, contentType, credentialKey, channelID string, turns int, clientID int64, store *responseTurnStore, callbacks ...func(channelID, responseID string)) io.ReadCloser {
 	if body == nil || store == nil || credentialKey == "" || channelID == "" {
 		return body
 	}
+	var callback func(channelID, responseID string)
+	if len(callbacks) > 0 {
+		callback = callbacks[0]
+	}
 	return &responseTurnCapture{
 		ReadCloser: body, store: store, credentialKey: credentialKey, channelID: channelID, turns: turns,
-		stream: strings.Contains(strings.ToLower(contentType), "text/event-stream"),
-		prefix: make([]byte, 0, 1024),
+		stream: strings.Contains(strings.ToLower(contentType), "text/event-stream"), prefix: make([]byte, 0, 1024), onResponseID: callback, clientID: clientID,
 	}
 }
 
@@ -173,6 +202,9 @@ func (b *responseTurnCapture) capture() {
 	if len(match) != 2 {
 		return
 	}
-	b.store.set(b.credentialKey, string(match[1]), b.channelID, b.turns, time.Now())
+	b.store.setForClient(b.clientID, b.credentialKey, string(match[1]), b.channelID, b.turns, time.Now())
+	if b.onResponseID != nil {
+		b.onResponseID(b.channelID, string(match[1]))
+	}
 	b.captured = true
 }

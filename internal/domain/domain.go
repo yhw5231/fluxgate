@@ -544,11 +544,18 @@ type FailoverPolicy struct {
 
 // Request is the protocol-neutral input passed through selection and dispatch.
 type Request struct {
-	Method  string
-	Path    string
-	Headers http.Header
-	Body    []byte
-	Model   string
+	Method string
+	Path   string
+	// ClientKeyID is the authenticated downstream key row ID. It scopes
+	// process-local conversation state without keeping the key secret.
+	ClientKeyID int64
+	// RawQuery is the caller's query string, forwarded after request-scoped
+	// shielding. It is separate from Path so routing and protocol conversion keep
+	// operating on a stable endpoint name.
+	RawQuery string
+	Headers  http.Header
+	Body     []byte
+	Model    string
 	// ContentType is the media type of Body, which decides how the model name is
 	// read and rewritten: a JSON object, or a multipart form whose file parts
 	// must travel untouched.
@@ -578,6 +585,9 @@ type Request struct {
 	// OnFinalHeaders runs once the engine accepts a response. A native Responses
 	// stream may first be checked for early errors. Retried attempts skip it.
 	OnFinalHeaders func() `json:"-"`
+	// OnResponseID records the response identifier and selected upstream when a
+	// native Responses reply establishes state that can be continued by ID.
+	OnResponseID func(channelID, responseID string) `json:"-"`
 	// RequestID identifies this downstream request. It travels into every attempt
 	// the request makes, which is what lets a circuit count one failing request
 	// once instead of once per attempt, and it is what a record of the request is

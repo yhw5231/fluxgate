@@ -138,6 +138,18 @@ func (e *Engine) responseTurns() *responseTurnStore {
 	return e.responseTurnState
 }
 
+// ResponseOrigin returns the upstream line associated with a prior response ID
+// owned by this downstream client key.
+func (e *Engine) ResponseOrigin(clientKeyID int64, responseID string, now time.Time) (string, bool) {
+	if e == nil {
+		return "", false
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	return e.responseTurns().getOriginForClient(clientKeyID, responseID, now)
+}
+
 // SetPolicy replaces the retry and failover policy. It is safe to call while
 // requests are in flight.
 func (e *Engine) SetPolicy(policy DispatchPolicy) {
@@ -185,7 +197,7 @@ func (e *Engine) Forward(ctx context.Context, input domain.Request) (Result, err
 	}
 	responsePinnedByID := false
 	if previousID := protocol.ResponsesPreviousID(input.Path, input.Body); previousID != "" && strings.TrimSpace(input.OnlyChannel) == "" {
-		if channelID, known := e.responseTurns().getOrigin(previousID, now()); known {
+		if channelID, known := e.responseTurns().getOriginForClient(input.ClientKeyID, previousID, now()); known {
 			input.OnlyChannel = channelID
 			responsePinnedByID = true
 		}
@@ -238,7 +250,9 @@ func (e *Engine) Forward(ctx context.Context, input domain.Request) (Result, err
 
 		channel := selection.Channel
 		var trackedResponseTurns int
-		trackResponse := false
+		upstreamAPI := protocol.NormalizeAPI(channel.UpstreamAPI)
+		trackResponseID := protocol.APIForPath(input.Path) == protocol.APIResponses &&
+			(upstreamAPI == "" || upstreamAPI == protocol.APIResponses)
 		if channel.MaxConversationTurns > 0 && !protocol.IsResponsesCompactPath(input.Path) {
 			turns, applicable, countErr := protocol.ConversationTurnCount(input.Path, input.Body)
 			if countErr == nil {
@@ -249,7 +263,7 @@ func (e *Engine) Forward(ctx context.Context, input domain.Request) (Result, err
 						release()
 						return Result{Trace: trace}, &ConversationHistoryUnavailableError{Upstream: channel.Name}
 					}
-					previousTurns, known := e.responseTurns().get(channel.CredentialKey(), previousID, now())
+					previousTurns, known := e.responseTurns().getForClient(input.ClientKeyID, channel.CredentialKey(), previousID, now())
 					if !known {
 						release()
 						return Result{Trace: trace}, &ConversationHistoryUnavailableError{Upstream: channel.Name}
@@ -262,8 +276,6 @@ func (e *Engine) Forward(ctx context.Context, input domain.Request) (Result, err
 					return Result{Trace: trace}, &ConversationTurnLimitError{Turns: turns, Limit: channel.MaxConversationTurns, Upstream: channel.Name}
 				}
 				if protocol.APIForPath(input.Path) == protocol.APIResponses {
-					upstreamAPI := protocol.NormalizeAPI(channel.UpstreamAPI)
-					trackResponse = upstreamAPI == "" || upstreamAPI == protocol.APIResponses
 					trackedResponseTurns = turns
 				}
 			}
@@ -464,8 +476,8 @@ func (e *Engine) Forward(ctx context.Context, input domain.Request) (Result, err
 			// The caller asked in its own protocol, so a line that speaks the
 			// other one has its answer translated before the caller sees it.
 			response = protocol.ConvertResponse(conversion, response)
-			if trackResponse {
-				response.Body = captureResponseTurns(response.Body, response.Header.Get("Content-Type"), channel.CredentialKey(), channel.ID, trackedResponseTurns, e.responseTurns())
+			if trackResponseID && !conversion.Active() {
+				response.Body = captureResponseTurns(response.Body, response.Header.Get("Content-Type"), channel.CredentialKey(), channel.ID, trackedResponseTurns, input.ClientKeyID, e.responseTurns(), input.OnResponseID)
 			}
 			trace.Attempts = append(trace.Attempts, traced)
 			if stream != nil {
@@ -666,6 +678,20 @@ func (e *Engine) buildRequest(ctx context.Context, input domain.Request, channel
 		return upstreamCall{}, fmt.Errorf("parse channel base URL: %w", err)
 	}
 	target := upstreamTarget(baseURL, path)
+	if input.RawQuery != "" {
+		baseQuery := target.Query()
+		requestQuery, queryErr := url.ParseQuery(input.RawQuery)
+		if queryErr != nil {
+			target.RawQuery = input.RawQuery
+		} else {
+			for name, values := range requestQuery {
+				for _, value := range values {
+					baseQuery.Add(name, value)
+				}
+			}
+			target.RawQuery = baseQuery.Encode()
+		}
+	}
 
 	// A generation is bounded by the gateway's media timeout, which is longer than
 	// the per-channel default because producing an image or a video takes longer

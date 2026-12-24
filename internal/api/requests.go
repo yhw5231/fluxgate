@@ -16,6 +16,7 @@ import (
 	"github.com/yhw5231/fluxgate/internal/protocol"
 	"github.com/yhw5231/fluxgate/internal/proxy"
 	"github.com/yhw5231/fluxgate/internal/router"
+	"github.com/yhw5231/fluxgate/internal/secretshield"
 	"github.com/yhw5231/fluxgate/internal/store"
 )
 
@@ -407,6 +408,49 @@ func classifyDispatchError(err error, trace domain.RequestTrace, requestID strin
 		Code:    "upstream_unavailable",
 		Message: message,
 		Details: details,
+	}
+}
+
+// restoreDetails restores only values that this request placed in the token
+// map. It is used for the client-facing error while the request record retains
+// the tokenized text and therefore never needs to persist the original secret.
+func restoreDetails(shield *secretshield.Shield, details map[string]any) map[string]any {
+	if shield == nil || len(details) == 0 {
+		return details
+	}
+	return restoreDetailValue(shield, details).(map[string]any)
+}
+
+func redactAttemptTokens(shield *secretshield.Shield, attempts []domain.AttemptTrace) []domain.AttemptTrace {
+	if shield == nil || !shield.Enabled() || len(attempts) == 0 {
+		return attempts
+	}
+	redacted := append([]domain.AttemptTrace(nil), attempts...)
+	for index := range redacted {
+		redacted[index].Error = shield.RedactTokens(redacted[index].Error)
+		redacted[index].Response = shield.RedactTokens(redacted[index].Response)
+	}
+	return redacted
+}
+
+func restoreDetailValue(shield *secretshield.Shield, value any) any {
+	switch typed := value.(type) {
+	case string:
+		return shield.Restore(typed)
+	case map[string]any:
+		result := make(map[string]any, len(typed))
+		for key, child := range typed {
+			result[key] = restoreDetailValue(shield, child)
+		}
+		return result
+	case []any:
+		result := make([]any, len(typed))
+		for index, child := range typed {
+			result[index] = restoreDetailValue(shield, child)
+		}
+		return result
+	default:
+		return value
 	}
 }
 

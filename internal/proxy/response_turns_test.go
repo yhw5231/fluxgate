@@ -139,7 +139,7 @@ func TestResponsesStreamIDIsCapturedForNextTurn(t *testing.T) {
 	store := newResponseTurnStore()
 	credential := domain.CredentialKeyOf(7, "key")
 	stream := "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_streamed\"}}\n\nevent: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_streamed\"}}\n\n"
-	body := captureResponseTurns(io.NopCloser(strings.NewReader(stream)), "text/event-stream", credential, "responses-line", 4, store)
+	body := captureResponseTurns(io.NopCloser(strings.NewReader(stream)), "text/event-stream", credential, "responses-line", 4, 0, store)
 	if got, err := io.ReadAll(body); err != nil || string(got) != stream {
 		t.Fatalf("captured stream read = %q, %v; want original bytes", got, err)
 	}

@@ -666,6 +666,44 @@ func TestUpstreamTableFitsTheContentColumn(t *testing.T) {
 	}
 }
 
+// 请求记录的列宽是固定的：翻页、筛选或自动刷新换成另一批记录时，同一列不能因为
+// 模型名、线路或报错的长短而左右跳。表用 fixed 布局并给每一列明确宽度；窄屏时
+// 整表在 .table-wrap 里横向滚动，而不是把列压扁。
+func TestRequestLogColumnsHaveFixedWidths(t *testing.T) {
+	page := consoleAsset(t, "/console/")
+	if !strings.Contains(page, `class="data-table requests-table"`) {
+		t.Fatal("请求记录表没有挂上定宽样式的类名")
+	}
+
+	stylesheet := consoleAsset(t, "/console/styles.css")
+	table := cssRule(stylesheet, ".data-table.requests-table")
+	if !strings.Contains(table, "table-layout: fixed") {
+		t.Error("请求记录表没有使用固定表格布局，列宽仍会由单元格内容决定")
+	}
+	if !strings.Contains(table, "min-width:") {
+		t.Error("请求记录表没有最小宽度，窄屏会把各列压得读不出来")
+	}
+
+	columns := []string{
+		"col-time", "col-result", "col-model", "col-reasoning",
+		"col-line", "col-attempts", "col-duration", "col-note", "col-actions",
+	}
+	for _, column := range columns {
+		if rule := cssRule(stylesheet, ".data-table.requests-table ."+column); !strings.Contains(rule, "width:") {
+			t.Errorf("请求记录表的 %s 列没有固定宽度", column)
+		}
+	}
+	script := consoleScript(t)
+	if !strings.Contains(script, "var columnClasses = [") {
+		t.Fatal("请求记录表没有按列名给出宽度类")
+	}
+	for _, column := range columns {
+		if !strings.Contains(script, "'"+column+"'") {
+			t.Errorf("渲染请求记录时没有给列挂上 %s", column)
+		}
+	}
+}
+
 // The management script must write through the same origin-relative paths it
 // reads, and it must never fall back to storing a credential in the browser.
 func TestConsoleScriptWritesConfigurationThroughTheApi(t *testing.T) {

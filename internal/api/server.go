@@ -27,6 +27,7 @@ import (
 	"github.com/yhw5231/fluxgate/internal/proxy"
 	"github.com/yhw5231/fluxgate/internal/proxypool"
 	"github.com/yhw5231/fluxgate/internal/router"
+	"github.com/yhw5231/fluxgate/internal/secretshield"
 	"github.com/yhw5231/fluxgate/internal/store"
 	"github.com/yhw5231/fluxgate/internal/transform"
 	"github.com/yhw5231/fluxgate/internal/usage"
@@ -120,9 +121,13 @@ type Server struct {
 	StreamKeepAlive     time.Duration
 	Models              []string
 	MaxRequestBodyBytes int64
-	Logger              *slog.Logger
-	StartedAt           time.Time
-	Ready               atomic.Bool
+	// SecretShield enables request-scoped replacement of credential-like client
+	// values with random tokens before dispatch, with exact restoration on return.
+	SecretShield         bool
+	SecretShieldGuidance bool
+	Logger               *slog.Logger
+	StartedAt            time.Time
+	Ready                atomic.Bool
 
 	// configMu guards the snapshot fields above, which the console replaces
 	// while request handlers read them.
@@ -135,6 +140,20 @@ type Server struct {
 	// created on first use so a Server assembled by tests needs no constructor.
 	loginLimiterOnce sync.Once
 	loginLimiter     *loginLimiter
+
+	// secretVault is process-local state for session-scoped protected values. It
+	// is never serialized or included in management views.
+	secretVaultMu sync.Mutex
+	secretVault   *secretshield.SessionVault
+}
+
+func (s *Server) sessionVault() *secretshield.SessionVault {
+	s.secretVaultMu.Lock()
+	defer s.secretVaultMu.Unlock()
+	if s.secretVault == nil {
+		s.secretVault = secretshield.NewSessionVault()
+	}
+	return s.secretVault
 }
 
 // SetConfiguration replaces the configuration snapshot the management endpoints
@@ -832,6 +851,8 @@ func (s *Server) handleProxy(endpoint proxyEndpoint) http.HandlerFunc {
 		if !ok {
 			return
 		}
+		var shield *secretshield.Shield
+		responsesPreviousID := ""
 
 		// Every request that got past authentication leaves a record, whichever way it
 		// ends. The record is filled in as the request is handled and written once, so
@@ -848,22 +869,30 @@ func (s *Server) handleProxy(endpoint proxyEndpoint) http.HandlerFunc {
 			KeyName:   key.Name,
 		}
 		var waiting *streamHeartbeat
-		// refuse answers the client and records why, so the two cannot disagree about
-		// what happened.
-		refuse := func(status int, code, message string, details map[string]any) {
+		// refuseCustom keeps the request log tokenized while restoring known
+		// request-scoped values only in the client-facing error. This distinction is
+		// important: the log is durable, whereas the shield is intentionally ephemeral.
+		refuseCustom := func(status int, code, clientMessage, recordMessage string, details map[string]any) {
 			record.Status = status
 			record.ErrorCode = code
-			record.ErrorMessage = message
+			record.ErrorMessage = recordMessage
 			if waiting.stop() {
 				if status != statusClientClosed && r.Context().Err() == nil {
-					waiting.writeError(endpoint.path, record, details)
+					clientRecord := record
+					clientRecord.ErrorMessage = clientMessage
+					waiting.writeError(endpoint.path, clientRecord, details)
 				}
 				return
 			}
 			if code == "conversation_turn_limit_exceeded" || code == "conversation_history_unavailable" {
 				w.Header().Set("X-Fluxgate-Action", "compress_context")
 			}
-			writeErrorDetails(w, status, code, message, details)
+			writeErrorDetails(w, status, code, clientMessage, details)
+		}
+		// refuse answers the client and records why, so the two cannot disagree about
+		// what happened.
+		refuse := func(status int, code, message string, details map[string]any) {
+			refuseCustom(status, code, message, message, details)
 		}
 		// The client is told which request this was, so a failure it reports can be
 		// looked up rather than guessed at from a timestamp.
@@ -930,19 +959,73 @@ func (s *Server) handleProxy(endpoint proxyEndpoint) http.HandlerFunc {
 			refuse(http.StatusForbidden, "model_not_allowed", "requested model is not allowed for this API key", nil)
 			return
 		}
+		responsesPreviousID = protocol.ResponsesPreviousID(r.URL.Path, body)
+		if s.SecretShield && responsesPreviousID != "" && protocol.APIForPath(r.URL.Path) == protocol.APIResponses {
+			channelID, mappings, found := s.sessionVault().LoadResource(secretshield.VaultKindResponses, key.ID, responsesPreviousID)
+			origin, known := s.Engine.ResponseOrigin(key.ID, responsesPreviousID, time.Now())
+			if !known || !found || channelID != origin {
+				// With shielding on, accept only response IDs recorded by this process;
+				// otherwise an old/foreign conversation might contain an opaque token
+				// whose original is no longer present in memory.
+				refuse(http.StatusBadRequest, "conversation_history_unavailable", "Responses continuation requires a matching in-memory protected session; restart with a fresh context after gateway restart or when continuing an external response", nil)
+				return
+			}
+			if known {
+				shield = secretshield.NewWithMappings(true, mappings)
+			}
+		}
+		if shield == nil {
+			shield = secretshield.New(s.SecretShield)
+		}
+
+		// Authentication is deliberately completed before shielding: the gateway
+		// must validate the caller's real key, but that key is never forwarded or
+		// placed in the request-scoped token map. The shield then protects only
+		// client-controlled credential-like values that cross to an upstream.
+		shieldedBody := body
+		shieldedContentType := content.ContentType
+		switch content.Shape {
+		case transform.ShapeJSON:
+			shieldedBody = shield.ProtectJSON(body)
+		case transform.ShapeMultipart:
+			shieldedBody, shieldedContentType = shield.ProtectMultipart(body, content.ContentType)
+		}
+		shieldedURL := shield.ProtectURL(r.URL)
+		shieldedHeaders := shield.ProtectHeaders(sanitizedHeaders(r.Header))
+		if shieldErr := shield.Err(); shieldErr != nil {
+			refuse(http.StatusUnprocessableEntity, "secret_shield_failed", "request credential masking could not be completed safely", nil)
+			return
+		}
+		if s.SecretShieldGuidance {
+			shieldedBody = shield.InjectGuidance(r.URL.Path, shieldedBody)
+		}
+		if shieldErr := shield.Err(); shieldErr != nil {
+			refuse(http.StatusUnprocessableEntity, "secret_shield_failed", "request credential masking could not be completed safely", nil)
+			return
+		}
 
 		input := domain.Request{
 			Method:      endpoint.method,
 			Path:        r.URL.Path,
-			Headers:     sanitizedHeaders(r.Header),
-			Body:        body,
-			ContentType: content.ContentType,
+			ClientKeyID: key.ID,
+			RawQuery:    shieldedURL.RawQuery,
+			Headers:     shieldedHeaders,
+			Body:        shieldedBody,
+			ContentType: shieldedContentType,
 			Model:       model,
 			Policy:      policy,
 			Media:       endpoint.media,
 			Stream:      envelope.Stream,
 			Timeout:     s.mediaTimeout(endpoint),
 			RequestID:   record.RequestID,
+		}
+		if (s.SecretShield || shield.HasTokens()) && protocol.APIForPath(r.URL.Path) == protocol.APIResponses && !protocol.IsResponsesCompactPath(r.URL.Path) {
+			input.OnResponseID = func(channelID, responseID string) {
+				mappings := shield.Mappings()
+				if err := s.sessionVault().Store(secretshield.VaultKindResponses, key.ID, channelID, responseID, mappings); err != nil {
+					s.logger().Warn("secret_vault_store_failed", "kind", secretshield.VaultKindResponses, "error", err.Error())
+				}
+			}
 		}
 		ctx := r.Context()
 		var streamStarted bool
@@ -956,7 +1039,7 @@ func (s *Server) handleProxy(endpoint proxyEndpoint) http.HandlerFunc {
 			input.OnFinalHeaders = func() { streamStarted = waiting.acceptHeaders() }
 		}
 		result, err := s.Engine.Forward(ctx, input)
-		record.Attempts = result.Trace.Attempts
+		record.Attempts = redactAttemptTokens(shield, result.Trace.Attempts)
 		if err != nil {
 			var turnLimit *proxy.ConversationTurnLimitError
 			if errors.As(err, &turnLimit) {
@@ -990,10 +1073,27 @@ func (s *Server) handleProxy(endpoint proxyEndpoint) http.HandlerFunc {
 			// A model with no usable route or channel is an availability problem,
 			// not a bad gateway: no upstream request was attempted.
 			failure := classifyDispatchError(err, result.Trace, record.RequestID, ctx.Err() != nil)
-			refuse(failure.Status, failure.Code, failure.Message, failure.Details)
+			refuseCustom(failure.Status, failure.Code, shield.Restore(failure.Message), shield.RedactTokens(failure.Message), restoreDetails(shield, failure.Details))
 			return
 		}
 		defer result.Response.Body.Close()
+		result.Response.Header = shield.RestoreHeaders(result.Response.Header)
+		if shield.HasTokens() && result.Response.Header.Get("Content-Encoding") == "" && secretshield.RestoreContentType(result.Response.Header.Get("Content-Type")) {
+			// Restoring a token changes its byte length. Drop validators that were
+			// calculated over the upstream tokenized representation.
+			result.Response.Header.Del("Content-Length")
+			result.Response.Header.Del("Content-MD5")
+			result.Response.Header.Del("Digest")
+			result.Response.Header.Del("ETag")
+			switch {
+			case strings.Contains(strings.ToLower(result.Response.Header.Get("Content-Type")), "text/event-stream"):
+				result.Response.Body = shield.RestoreSSEReadCloser(result.Response.Body)
+			case secretshield.IsJSONContentType(result.Response.Header.Get("Content-Type")):
+				result.Response.Body = shield.RestoreJSONReadCloser(result.Response.Body)
+			default:
+				result.Response.Body = shield.RestoreReadCloser(result.Response.Body)
+			}
+		}
 
 		// An endpoint that creates upstream-side work answers with the identifier of
 		// that work, which is the only thing that can route the requests that follow:
@@ -1001,20 +1101,22 @@ func (s *Server) handleProxy(endpoint proxyEndpoint) http.HandlerFunc {
 		// it. The answer is read for it here, before the client is given a byte of
 		// it, and put back so it reaches the client unchanged.
 		if endpoint.recordsJob {
-			result.Response.Body = s.captureMediaJob(r, result, key, record)
+			result.Response.Body = s.captureMediaJob(r, result, key, record, shield)
 		}
 
 		record.Status = result.Response.StatusCode
+		clientErrorMessage := ""
 		if record.Status >= http.StatusBadRequest {
 			// Preserve the real status even after a heartbeat has committed HTTP 200.
-			record.ErrorCode, record.ErrorMessage = passthroughFailure(result.Trace, record.Status)
+			record.ErrorCode, clientErrorMessage = passthroughFailure(result.Trace, record.Status)
+			record.ErrorMessage = shield.RedactTokens(clientErrorMessage)
 		}
 		events := strings.Contains(strings.ToLower(result.Response.Header.Get("Content-Type")), "text/event-stream")
 		if streamStarted && (!events || record.Status < 200 || record.Status >= 300) {
 			if record.ErrorCode == "" {
 				refuse(http.StatusBadGateway, "upstream_invalid_stream", "the upstream did not return the requested event stream", nil)
 			} else {
-				refuse(record.Status, record.ErrorCode, record.ErrorMessage, nil)
+				refuseCustom(record.Status, record.ErrorCode, shield.Restore(clientErrorMessage), record.ErrorMessage, nil)
 			}
 			return
 		}
