@@ -12,7 +12,6 @@ import (
 
 	"github.com/yhw5231/fluxgate/internal/domain"
 	"github.com/yhw5231/fluxgate/internal/proxy"
-	"github.com/yhw5231/fluxgate/internal/secretshield"
 	"github.com/yhw5231/fluxgate/internal/store"
 )
 
@@ -116,7 +115,7 @@ type MediaJobStore interface {
 // A gateway with no job record, or a creation response that names no identifier,
 // leaves the request to finish on its own: the client still gets its answer, and
 // only a follow-up request discovers there is nothing to route it by.
-func (s *Server) captureMediaJob(r *http.Request, result proxy.Result, key store.DownstreamAPIKey, record domain.RequestRecord, shield *secretshield.Shield) io.ReadCloser {
+func (s *Server) captureMediaJob(r *http.Request, result proxy.Result, key store.DownstreamAPIKey, record domain.RequestRecord) io.ReadCloser {
 	body := result.Response.Body
 	// A creation that failed created nothing, so there is no identifier to keep.
 	if s.MediaJobs == nil || body == nil ||
@@ -144,21 +143,13 @@ func (s *Server) captureMediaJob(r *http.Request, result proxy.Result, key store
 	// to be explained.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
 	defer cancel()
-	protected := s.SecretShield && shield.HasTokens()
-	if s.SecretShield && shield.HasTokens() {
-		if err := s.sessionVault().Store(secretshield.VaultKindVideo, key.ID, result.Attempt.ChannelID, jobID, shield.Mappings()); err != nil {
-			protected = true
-			s.logger().Warn("secret_vault_store_failed", "kind", secretshield.VaultKindVideo, "error", err.Error())
-		}
-	}
 	if err := s.MediaJobs.RecordMediaJob(ctx, store.MediaJob{
-		JobID:           jobID,
-		Kind:            store.JobKindVideo,
-		ChannelID:       result.Attempt.ChannelID,
-		KeyID:           key.ID,
-		Model:           record.Model,
-		CreatedAt:       time.Now().UTC(),
-		SecretProtected: protected,
+		JobID:     jobID,
+		Kind:      store.JobKindVideo,
+		ChannelID: result.Attempt.ChannelID,
+		KeyID:     key.ID,
+		Model:     record.Model,
+		CreatedAt: time.Now().UTC(),
 	}, mediaJobKeep); err != nil {
 		s.logger().Warn("media_job_record_failed", "error", err.Error(), "job_id", jobID)
 	}
@@ -245,18 +236,13 @@ func (s *Server) handleVideoJobContent(w http.ResponseWriter, r *http.Request) {
 // upstream's own reason on the next request instead of losing the trail.
 func (s *Server) handleVideoJobDelete(w http.ResponseWriter, r *http.Request) {
 	jobID := strings.TrimSpace(r.PathValue("id"))
-	status, keyID := s.serveVideoJobWithKeyID(w, r, false)
+	status := s.serveVideoJob(w, r, false)
 	switch status {
 	case http.StatusOK, http.StatusNoContent, http.StatusAccepted, http.StatusNotFound:
 	default:
 		return
 	}
 	if s.MediaJobs == nil {
-		return
-	}
-	if _, found, err := s.MediaJobs.LookupMediaJob(r.Context(), store.JobKindVideo, jobID, keyID); err != nil || !found {
-		// A local 404 for an unknown or another client's job must not remove the
-		// globally keyed record that belongs to someone else.
 		return
 	}
 	// The deletion is reported as done, so the record is dropped. The row is not
@@ -268,22 +254,14 @@ func (s *Server) handleVideoJobDelete(w http.ResponseWriter, r *http.Request) {
 	if err := s.MediaJobs.DeleteMediaJob(ctx, jobID); err != nil {
 		s.logger().Warn("media_job_forget_failed", "error", err.Error(), "job_id", jobID)
 	}
-	if keyID != 0 {
-		s.sessionVault().DeleteResource(secretshield.VaultKindVideo, keyID, jobID)
-	}
 }
 
 // serveVideoJob dispatches one request about a recorded video job, returning the
 // status the client was answered with. content selects the artifact download,
 // which is a different upstream path under the same job.
 func (s *Server) serveVideoJob(w http.ResponseWriter, r *http.Request, content bool) int {
-	status, _ := s.serveVideoJobWithKeyID(w, r, content)
-	return status
-}
-
-func (s *Server) serveVideoJobWithKeyID(w http.ResponseWriter, r *http.Request, content bool) (int, int64) {
 	jobID := r.PathValue("id")
-	return s.serveMediaJobWithKeyID(w, r, mediaJobRequest{
+	return s.serveMediaJob(w, r, mediaJobRequest{
 		kind:     store.JobKindVideo,
 		jobID:    jobID,
 		upstream: videoUpstreamPath(jobID, content),
@@ -314,20 +292,14 @@ type mediaJobRequest struct {
 // because a status poll, an artifact download and a deletion differ only in the
 // method they carry and the path they are sent to.
 func (s *Server) serveMediaJob(w http.ResponseWriter, r *http.Request, request mediaJobRequest) int {
-	status, _ := s.serveMediaJobWithKeyID(w, r, request)
-	return status
-}
-
-func (s *Server) serveMediaJobWithKeyID(w http.ResponseWriter, r *http.Request, request mediaJobRequest) (int, int64) {
 	if s.Engine == nil {
 		writeError(w, http.StatusServiceUnavailable, "gateway_not_ready", "gateway engine is not configured")
-		return http.StatusServiceUnavailable, 0
+		return http.StatusServiceUnavailable
 	}
 	key, ok := s.authenticate(w, r)
 	if !ok {
-		return http.StatusUnauthorized, 0
+		return http.StatusUnauthorized
 	}
-	var shield *secretshield.Shield
 
 	started := time.Now()
 	record := domain.RequestRecord{
@@ -339,19 +311,14 @@ func (s *Server) serveMediaJobWithKeyID(w http.ResponseWriter, r *http.Request, 
 		KeyID:     key.ID,
 		KeyName:   key.Name,
 	}
-	// refuseCustom keeps durable request records tokenized while restoring known
-	// request-scoped values only for the caller.
-	refuseCustom := func(status int, code, clientMessage, recordMessage string, details map[string]any) int {
-		record.Status = status
-		record.ErrorCode = code
-		record.ErrorMessage = recordMessage
-		writeErrorDetails(w, status, code, clientMessage, details)
-		return status
-	}
 	// refuse answers the client, records why, and reports the status it used, so a
 	// caller acting on the outcome of the request has it in hand.
 	refuse := func(status int, code, message string, details map[string]any) int {
-		return refuseCustom(status, code, message, message, details)
+		record.Status = status
+		record.ErrorCode = code
+		record.ErrorMessage = message
+		writeErrorDetails(w, status, code, message, details)
+		return status
 	}
 	w.Header().Set("X-Fluxgate-Request-Id", record.RequestID)
 	defer func() {
@@ -361,38 +328,22 @@ func (s *Server) serveMediaJobWithKeyID(w http.ResponseWriter, r *http.Request, 
 
 	if s.MediaJobs == nil {
 		return refuse(http.StatusServiceUnavailable, "media_jobs_unavailable",
-			"this gateway does not keep the record a video job would be found by", nil), key.ID
+			"this gateway does not keep the record a video job would be found by", nil)
 	}
 	jobID := strings.TrimSpace(request.jobID)
 	if jobID == "" {
-		return refuse(http.StatusBadRequest, "missing_job_id", "a video identifier is required", nil), key.ID
+		return refuse(http.StatusBadRequest, "missing_job_id", "a video identifier is required", nil)
 	}
 	job, found, err := s.MediaJobs.LookupMediaJob(r.Context(), request.kind, jobID, key.ID)
 	if err != nil {
 		s.logger().Error("media_job_unreadable", "error", err.Error())
-		return refuse(http.StatusInternalServerError, "media_jobs_unreadable", "failed to read the record of the video jobs", nil), key.ID
+		return refuse(http.StatusInternalServerError, "media_jobs_unreadable", "failed to read the record of the video jobs", nil)
 	}
 	if !found {
 		// An identifier this gateway never recorded, and one recorded for another
 		// caller, are answered the same way: whether some other key's job exists is
 		// not this caller's business.
-		return refuse(http.StatusNotFound, request.missing, request.unknown, nil), key.ID
-	}
-	if job.SecretProtected {
-		mappings, vaultFound := s.sessionVault().LoadSnapshot(secretshield.VaultKindVideo, key.ID, job.ChannelID, jobID)
-		if !vaultFound {
-			return refuse(http.StatusGone, "secret_session_expired", "the in-memory protected-value session is unavailable; restart the media request to create a new job", nil), key.ID
-		}
-		shield = secretshield.NewWithMappings(true, mappings)
-	} else if s.SecretShield {
-		shield = secretshield.New(true)
-	} else {
-		shield = secretshield.New(false)
-	}
-	shieldedURL := shield.ProtectURL(r.URL)
-	shieldedHeaders := shield.ProtectHeaders(sanitizedHeaders(r.Header))
-	if shieldErr := shield.Err(); shieldErr != nil {
-		return refuse(http.StatusUnprocessableEntity, "secret_shield_failed", "request credential masking could not be completed safely", nil), key.ID
+		return refuse(http.StatusNotFound, request.missing, request.unknown, nil)
 	}
 	record.Model = job.Model
 
@@ -403,9 +354,7 @@ func (s *Server) serveMediaJobWithKeyID(w http.ResponseWriter, r *http.Request, 
 	result, err := s.Engine.Forward(r.Context(), domain.Request{
 		Method:      r.Method,
 		Path:        request.upstream,
-		ClientKeyID: key.ID,
-		RawQuery:    shieldedURL.RawQuery,
-		Headers:     shieldedHeaders,
+		Headers:     sanitizedHeaders(r.Header),
 		ContentType: r.Header.Get("Content-Type"),
 		Model:       job.Model,
 		Policy:      key.Policy(),
@@ -414,41 +363,19 @@ func (s *Server) serveMediaJobWithKeyID(w http.ResponseWriter, r *http.Request, 
 		Timeout:     s.mediaTimeout(followUp),
 		RequestID:   record.RequestID,
 	})
-	record.Attempts = redactAttemptTokens(shield, result.Trace.Attempts)
+	record.Attempts = result.Trace.Attempts
 	if err != nil {
 		failure := classifyDispatchError(err, result.Trace, record.RequestID, r.Context().Err() != nil)
-		return refuseCustom(failure.Status, failure.Code, shield.Restore(failure.Message), shield.RedactTokens(failure.Message), restoreDetails(shield, failure.Details)), key.ID
-	}
-	if s.SecretShield && job.SecretProtected {
-		if vaultErr := s.sessionVault().Store(secretshield.VaultKindVideo, key.ID, result.Attempt.ChannelID, jobID, shield.Mappings()); vaultErr != nil {
-			s.logger().Warn("secret_vault_store_failed", "kind", secretshield.VaultKindVideo, "error", vaultErr.Error())
-		}
+		return refuse(failure.Status, failure.Code, failure.Message, failure.Details)
 	}
 	defer result.Response.Body.Close()
-	result.Response.Header = shield.RestoreHeaders(result.Response.Header)
-	if shield.HasTokens() && result.Response.Header.Get("Content-Encoding") == "" && secretshield.RestoreContentType(result.Response.Header.Get("Content-Type")) {
-		result.Response.Header.Del("Content-Length")
-		result.Response.Header.Del("Content-MD5")
-		result.Response.Header.Del("Digest")
-		result.Response.Header.Del("ETag")
-		switch {
-		case strings.Contains(strings.ToLower(result.Response.Header.Get("Content-Type")), "text/event-stream"):
-			result.Response.Body = shield.RestoreSSEReadCloser(result.Response.Body)
-		case secretshield.IsJSONContentType(result.Response.Header.Get("Content-Type")):
-			result.Response.Body = shield.RestoreJSONReadCloser(result.Response.Body)
-		default:
-			result.Response.Body = shield.RestoreReadCloser(result.Response.Body)
-		}
-	}
 
 	record.Status = result.Response.StatusCode
 	if record.Status >= http.StatusBadRequest {
 		// The upstream answered an error and it is relayed as it is. The record
 		// carries the reason beside the status, so the view can say what went wrong
 		// without the operator opening the attempt trace first.
-		var clientErrorMessage string
-		record.ErrorCode, clientErrorMessage = passthroughFailure(result.Trace, record.Status)
-		record.ErrorMessage = shield.RedactTokens(clientErrorMessage)
+		record.ErrorCode, record.ErrorMessage = passthroughFailure(result.Trace, record.Status)
 	}
 	copyResponseHeaders(w.Header(), result.Response.Header)
 	w.Header().Set("X-Fluxgate-Upstream-Channel", result.Attempt.ChannelID)
@@ -461,10 +388,10 @@ func (s *Server) serveMediaJobWithKeyID(w http.ResponseWriter, r *http.Request, 
 		if streamErr := relayResponse(w, result.Response.Body, s.StreamKeepAlive, nil); streamErr != nil {
 			recordInterruptedStream(r, &record, streamErr)
 		}
-		return result.Response.StatusCode, key.ID
+		return result.Response.StatusCode
 	}
 	_, _ = io.Copy(w, result.Response.Body)
-	return result.Response.StatusCode, key.ID
+	return result.Response.StatusCode
 }
 
 // videoUpstreamPath is the upstream path a request about a video job is sent to.

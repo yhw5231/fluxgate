@@ -43,10 +43,6 @@ services:
       FLUXGATE_INTEGRITY_CHECK: "${FLUXGATE_INTEGRITY_CHECK:-true}"
       # 请求体大小上限（字节），默认 48 MiB
       FLUXGATE_MAX_BODY_BYTES: "${FLUXGATE_MAX_BODY_BYTES:-50331648}"
-      # 请求级随机密钥占位：隐藏客户端请求中的账号/密钥字段，并在响应中恢复
-      FLUXGATE_SECRET_SHIELD: "${FLUXGATE_SECRET_SHIELD:-true}"
-      # 当发现受保护值时，提示模型原样保留占位符
-      FLUXGATE_SECRET_SHIELD_GUIDANCE: "${FLUXGATE_SECRET_SHIELD_GUIDANCE:-true}"
       # 上游请求超时（非流式请求的端到端上限）
       FLUXGATE_REQUEST_TIMEOUT: "${FLUXGATE_REQUEST_TIMEOUT:-120s}"
       # 流式（SSE）回答的静默上限：上游两次输出之间最长停顿，不受上面的端到端超时约束

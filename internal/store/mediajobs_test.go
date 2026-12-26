@@ -19,13 +19,12 @@ func TestMediaJobRoundTripsThroughTheDatabase(t *testing.T) {
 
 	createdAt := time.Date(2026, time.September, 24, 10, 0, 0, 0, time.UTC)
 	job := MediaJob{
-		JobID:           "video_abc123",
-		Kind:            JobKindVideo,
-		ChannelID:       "42",
-		KeyID:           7,
-		Model:           "sora-2",
-		CreatedAt:       createdAt,
-		SecretProtected: true,
+		JobID:     "video_abc123",
+		Kind:      JobKindVideo,
+		ChannelID: "42",
+		KeyID:     7,
+		Model:     "sora-2",
+		CreatedAt: createdAt,
 	}
 	if err := store.RecordMediaJob(ctx, job, 0); err != nil {
 		t.Fatalf("RecordMediaJob() error = %v", err)
@@ -46,9 +45,6 @@ func TestMediaJobRoundTripsThroughTheDatabase(t *testing.T) {
 	}
 	if found.KeyID != 7 {
 		t.Fatalf("KeyID = %d, want 7", found.KeyID)
-	}
-	if !found.SecretProtected {
-		t.Fatal("SecretProtected = false, want true")
 	}
 	if !found.CreatedAt.Equal(createdAt) {
 		t.Fatalf("CreatedAt = %s, want %s", found.CreatedAt, createdAt)

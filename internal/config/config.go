@@ -100,14 +100,6 @@ type Config struct {
 	// IntegrityCheck verifies the shared SQLite database at startup so a
 	// damaged file fails loudly instead of serving wrong routing data.
 	IntegrityCheck bool
-	// SecretShield replaces credential-like values in client request bodies,
-	// headers, and query strings with request-scoped random tokens before an
-	// upstream sees them, then restores those tokens in the response. The
-	// upstream's configured authentication credential is never replaced.
-	SecretShield bool
-	// SecretShieldGuidance adds a system-level instruction when protected values
-	// were found in a supported conversational request.
-	SecretShieldGuidance bool
 }
 
 // Policy is the runtime traffic policy these settings produce. A console write
@@ -222,12 +214,6 @@ func Load() (Config, error) {
 	if cfg.IntegrityCheck, err = boolEnv("FLUXGATE_INTEGRITY_CHECK", cfg.IntegrityCheck); err != nil {
 		return Config{}, err
 	}
-	if cfg.SecretShield, err = boolEnv("FLUXGATE_SECRET_SHIELD", cfg.SecretShield); err != nil {
-		return Config{}, err
-	}
-	if cfg.SecretShieldGuidance, err = boolEnv("FLUXGATE_SECRET_SHIELD_GUIDANCE", cfg.SecretShieldGuidance); err != nil {
-		return Config{}, err
-	}
 	if cfg.RequestLog.Enabled, err = boolEnv("FLUXGATE_REQUEST_LOG_ENABLED", cfg.RequestLog.Enabled); err != nil {
 		return Config{}, err
 	}
@@ -322,8 +308,6 @@ func Default() Config {
 		Probe:                 defaults.Probe,
 		ProbeTimeout:          defaultProbeTimeout,
 		IntegrityCheck:        defaultIntegrityCheck,
-		SecretShield:          true,
-		SecretShieldGuidance:  true,
 	}
 }
 

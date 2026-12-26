@@ -49,10 +49,6 @@ type MediaJob struct {
 	Model string
 	// CreatedAt is when the job was recorded.
 	CreatedAt time.Time
-	// SecretProtected records that this job's request included values replaced by
-	// request-scoped tokens. The vault itself remains process-local; after restart
-	// a follow-up must fail closed rather than forward an unrecoverable token.
-	SecretProtected bool
 }
 
 // JobKindVideo is the video endpoint family. A job recorded for one family is not
@@ -68,8 +64,7 @@ const gatewayMediaJobDDL = `CREATE TABLE IF NOT EXISTS gateway_media_jobs (
 	key_id INTEGER NOT NULL DEFAULT 0,
 	model TEXT NOT NULL DEFAULT '',
 	created_at TEXT NOT NULL,
-	updated_at TEXT NOT NULL,
-	secret_protected INTEGER NOT NULL DEFAULT 0
+	updated_at TEXT NOT NULL
 )`
 
 // EnsureMediaJobSchema creates the job record on a database that does not have it
@@ -80,9 +75,6 @@ func (s *SQLiteStore) EnsureMediaJobSchema(ctx context.Context) error {
 	}
 	if _, err := s.db.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS gateway_media_jobs_created_at_idx ON gateway_media_jobs(created_at)`); err != nil {
 		return fmt.Errorf("create media job expiry index: %w", err)
-	}
-	if err := s.addColumnIfMissing(ctx, "gateway_media_jobs", "secret_protected", "INTEGER NOT NULL DEFAULT 0"); err != nil {
-		return err
 	}
 	return nil
 }
@@ -109,22 +101,17 @@ func (s *SQLiteStore) RecordMediaJob(ctx context.Context, job MediaJob, keep int
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	protected := 0
-	if job.SecretProtected {
-		protected = 1
-	}
 	if _, err := s.db.ExecContext(ctx, `INSERT INTO gateway_media_jobs (
-		job_id, kind, channel_id, key_id, model, created_at, updated_at, secret_protected
-	) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		job_id, kind, channel_id, key_id, model, created_at, updated_at
+	) VALUES (?, ?, ?, ?, ?, ?, ?)
 	ON CONFLICT(job_id) DO UPDATE SET
 		kind=excluded.kind,
 		channel_id=excluded.channel_id,
 		key_id=excluded.key_id,
 		model=excluded.model,
-		updated_at=excluded.updated_at,
-		secret_protected=excluded.secret_protected`,
+		updated_at=excluded.updated_at`,
 		jobID, job.Kind, job.ChannelID, job.KeyID, job.Model,
-		createdAt.UTC().Format(time.RFC3339Nano), now, protected); err != nil {
+		createdAt.UTC().Format(time.RFC3339Nano), now); err != nil {
 		return fmt.Errorf("record media job: %w", err)
 	}
 	if keep <= 0 {
@@ -150,11 +137,10 @@ func (s *SQLiteStore) LookupMediaJob(ctx context.Context, kind, jobID string, ke
 	var (
 		job       MediaJob
 		createdAt string
-		protected int
 	)
-	err := s.db.QueryRowContext(ctx, `SELECT job_id, kind, channel_id, key_id, model, created_at, secret_protected
+	err := s.db.QueryRowContext(ctx, `SELECT job_id, kind, channel_id, key_id, model, created_at
 		FROM gateway_media_jobs WHERE job_id = ?`, jobID).Scan(
-		&job.JobID, &job.Kind, &job.ChannelID, &job.KeyID, &job.Model, &createdAt, &protected)
+		&job.JobID, &job.Kind, &job.ChannelID, &job.KeyID, &job.Model, &createdAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return MediaJob{}, false, nil
 	}
@@ -172,7 +158,6 @@ func (s *SQLiteStore) LookupMediaJob(ctx context.Context, kind, jobID string, ke
 	if parsed, err := time.Parse(time.RFC3339Nano, createdAt); err == nil {
 		job.CreatedAt = parsed
 	}
-	job.SecretProtected = protected != 0
 	return job, true, nil
 }
 
