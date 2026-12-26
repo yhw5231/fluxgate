@@ -525,7 +525,7 @@ func (s *Shield) InjectGuidance(path string, raw []byte) []byte {
 		if !ok {
 			return raw
 		}
-		document["messages"] = append([]any{map[string]any{"role": "system", "content": protectedValueGuidance}}, messages...)
+		document["messages"] = injectChatGuidance(messages)
 		changed = true
 	case "/v1/responses":
 		existing, ok := document["instructions"].(string)
@@ -565,6 +565,40 @@ func (s *Shield) InjectGuidance(path string, raw []byte) []byte {
 		return raw
 	}
 	return encoded
+}
+
+// injectChatGuidance adds the placeholder guidance to an existing system or
+// developer message when the client already sent one. Keeping one system
+// message preserves the role sequence strict OpenAI-compatible relays expect;
+// a separate leading system message is added only when there is no existing
+// instruction to extend.
+func injectChatGuidance(messages []any) []any {
+	for _, raw := range messages {
+		message, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		role, _ := message["role"].(string)
+		if !strings.EqualFold(strings.TrimSpace(role), "system") && !strings.EqualFold(strings.TrimSpace(role), "developer") {
+			continue
+		}
+		switch content := message["content"].(type) {
+		case string:
+			if strings.TrimSpace(content) != "" {
+				message["content"] = protectedValueGuidance + "\n\n" + content
+			} else {
+				message["content"] = protectedValueGuidance
+			}
+			return messages
+		case []any:
+			message["content"] = append([]any{map[string]any{"type": "text", "text": protectedValueGuidance}}, content...)
+			return messages
+		case nil:
+			message["content"] = protectedValueGuidance
+			return messages
+		}
+	}
+	return append([]any{map[string]any{"role": "system", "content": protectedValueGuidance}}, messages...)
 }
 
 // RestoreJSONText restores tokens using JSON-string escaping for each secret.
@@ -668,11 +702,22 @@ func protectCookie(s *Shield, value string) string {
 		// The first pair in Cookie/Set-Cookie is the cookie's value and is
 		// commonly an opaque session credential with an application-specific
 		// cookie name. Preserve attributes (Path, HttpOnly, SameSite) as syntax.
-		if i == 0 || SensitiveName(strings.TrimSpace(name)) {
+		// Cookie session values are credentials even when the cookie is named
+		// session_id, which is a routing identifier in request headers and JSON.
+		if i == 0 || SensitiveName(strings.TrimSpace(name)) || cookieSessionName(name) {
 			parts[i] = name + "=" + s.Protect(strings.TrimSpace(raw))
 		}
 	}
 	return strings.Join(parts, ";")
+}
+
+// cookieSessionName reports whether a cookie name carries an application
+// session, whose value authenticates the caller when sent in a Cookie header.
+// This includes session_id spellings that are routing identifiers elsewhere.
+func cookieSessionName(name string) bool {
+	normalized := normalizeSensitiveName(name)
+	return normalized == "session" || normalized == "sid" ||
+		strings.HasSuffix(normalized, "session") || strings.HasSuffix(normalized, "sessionid")
 }
 
 // ProtectURL returns a copy with sensitive query values and URL userinfo
@@ -752,6 +797,15 @@ func protectJSONValue(s *Shield, value any, sensitive bool) bool {
 	switch typed := value.(type) {
 	case map[string]any:
 		for key, child := range typed {
+			if opaqueProtocolMetadata(key) {
+				// Tool definitions, output schemas, and client telemetry describe
+				// protocol structure, not user credentials. Their property names
+				// (session_id, password, user, ...) are schema keywords, and the
+				// strings beneath them are type names, descriptions, and routing
+				// ids. Rewriting them produces invalid tool schemas or unstable
+				// session identities at the upstream, so pass them through intact.
+				continue
+			}
 			isSensitive := SensitiveName(key)
 			if text, ok := child.(string); ok && (isSensitive || sensitive) {
 				replacement := s.Protect(text)
@@ -787,6 +841,18 @@ func protectJSONValue(s *Shield, value any, sensitive bool) bool {
 		}
 	}
 	return changed
+}
+
+// opaqueProtocolMetadata names request fields whose contents are protocol
+// metadata or schemas rather than user-supplied secret values. The comparison
+// uses the same case and punctuation folding as SensitiveName so the spelling
+// of a protocol field cannot accidentally turn it into credential data.
+func opaqueProtocolMetadata(name string) bool {
+	switch normalizeSensitiveName(name) {
+	case "tools", "functions", "clientmetadata", "responseformat", "jsonschema", "inputschema", "schema":
+		return true
+	}
+	return false
 }
 
 // ProtectMultipart rebuilds textual form fields while copying file bytes and
@@ -871,6 +937,9 @@ func (s *Shield) protectInline(value string) string {
 		return value
 	}
 	value = replaceCapture(value, inlineCredentialPattern, func(prefix, secret string) string {
+		if !inlineCredentialCandidate(secret) {
+			return prefix + secret
+		}
 		if len(secret) >= 2 && ((secret[0] == '"' && secret[len(secret)-1] == '"') || (secret[0] == '\'' && secret[len(secret)-1] == '\'')) {
 			quote := secret[:1]
 			secret = secret[1 : len(secret)-1]
@@ -884,6 +953,72 @@ func (s *Shield) protectInline(value string) string {
 	return providerKeyPattern.ReplaceAllStringFunc(value, func(secret string) string {
 		return s.Protect(secret)
 	})
+}
+
+// inlineCredentialCandidate reports whether the right-hand side of an inline
+// "key: value" or "key=value" pattern is a credential literal rather than a
+// type annotation or code expression. System prompts and tool descriptions are
+// full of signatures such as "pressKey(key: string, modifiers?: Modifier[])"
+// and schema docs such as "{ [key: string]: JsonValue }". Rewriting the word
+// after that colon into a placeholder corrupts the instructions the model
+// receives and creates tokens for requests that carried no credential at all.
+func inlineCredentialCandidate(raw string) bool {
+	value := strings.TrimSpace(raw)
+	if value == "" {
+		return false
+	}
+	quoted := false
+	if len(value) >= 2 && ((value[0] == '"' && value[len(value)-1] == '"') || (value[0] == '\'' && value[len(value)-1] == '\'')) {
+		quoted = true
+		value = strings.TrimSpace(value[1 : len(value)-1])
+		if value == "" {
+			return false
+		}
+	}
+	// "[key: string]: JsonValue" and "key: string]" capture the type's closing
+	// punctuation as part of the value. Remove it before classifying the word.
+	trimmed := strings.TrimRight(value, "])}>.,;:")
+	if trimmed == "" {
+		return false
+	}
+	if strings.ContainsAny(trimmed, "[]<>|{}()?") {
+		return false
+	}
+	lower := strings.ToLower(trimmed)
+	if inlineTypeKeywords[lower] {
+		return false
+	}
+	if quoted {
+		return true
+	}
+	for _, char := range trimmed {
+		if unicode.IsDigit(char) || strings.ContainsRune("_-./+=@#$%^&*~", char) {
+			return len(trimmed) >= 4
+		}
+	}
+	// An unquoted value with no digit or punctuation is almost always a code
+	// identifier. Only a long all-lowercase word is still accepted, as a
+	// passphrase can look like one; camelCase and PascalCase names are types.
+	if len(trimmed) < 12 || trimmed != lower {
+		return false
+	}
+	for _, char := range trimmed {
+		if !unicode.IsLetter(char) {
+			return false
+		}
+	}
+	return true
+}
+
+var inlineTypeKeywords = map[string]bool{
+	"string": true, "number": true, "boolean": true, "bool": true, "any": true,
+	"unknown": true, "never": true, "void": true, "null": true, "undefined": true,
+	"bigint": true, "symbol": true, "object": true, "int": true, "integer": true,
+	"float": true, "double": true, "json": true, "jsonvalue": true, "date": true,
+	"regexp": true, "error": true, "buffer": true, "record": true, "array": true,
+	"map": true, "set": true, "promise": true, "function": true, "uint8array": true,
+	"true": true, "false": true, "none": true, "optional": true, "readonly": true,
+	"actionresult": true, "modifier": true, "modifiers": true,
 }
 
 func replaceCapture(value string, pattern *regexp.Regexp, replace func(string, string) string) string {
@@ -1217,13 +1352,20 @@ func (r *restoreReadCloser) Close() error {
 // SensitiveName recognizes conventional credential field names without trying
 // to classify arbitrary prompt text. Comparisons are case-insensitive and
 // punctuation is normalized to make api-key and api_key equivalent.
+//
+// Structured conversation identifiers are deliberately not credentials. Codex
+// and other Responses clients send a stable session id on every turn (as the
+// session-id/session_id header, in client_metadata, and in prompt_cache_key).
+// Upstream relays use it for sticky account routing, and encrypted reasoning
+// context is bound to the account that produced it. Replacing the id with a
+// fresh request-scoped token makes every turn look like a new session, so the
+// relay can land it on an account that cannot decrypt the history and answers
+// with an origin error. Names ending in "sessionid" (session_id, session-id,
+// x-session-id, x-opencode-session-id, and similar) must therefore pass
+// through verbatim. Credential spellings such as session_token, session, and
+// sid remain protected.
 func SensitiveName(name string) bool {
-	normalized := strings.Map(func(r rune) rune {
-		if unicode.IsLetter(r) || unicode.IsDigit(r) {
-			return unicode.ToLower(r)
-		}
-		return -1
-	}, name)
+	normalized := normalizeSensitiveName(name)
 	if normalized == "" {
 		return false
 	}
@@ -1238,6 +1380,17 @@ func SensitiveName(name string) bool {
 	return false
 }
 
+// normalizeSensitiveName folds case and drops punctuation so api-key,
+// api_key, and ApiKey compare as the same field name.
+func normalizeSensitiveName(name string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			return unicode.ToLower(r)
+		}
+		return -1
+	}, name)
+}
+
 var sensitiveExactNames = map[string]struct{}{
 	"password": {}, "passwd": {}, "passphrase": {}, "secret": {}, "key": {}, "keys": {},
 	"token": {}, "apitoken": {}, "auth": {}, "authkey": {}, "authheader": {}, "xauthtoken": {}, "xauthkey": {}, "apikey": {}, "accesskey": {}, "servicekey": {}, "secretkey": {}, "clientkey": {},
@@ -1245,9 +1398,9 @@ var sensitiveExactNames = map[string]struct{}{
 	"credential": {}, "credentials": {}, "privatekey": {}, "clientsecret": {},
 	"username": {}, "user": {}, "xuser": {}, "login": {}, "account": {}, "accountname": {},
 	"accountid": {}, "userid": {}, "clientid": {}, "tenantid": {}, "useremail": {}, "email": {}, "cookie": {},
-	"session": {}, "sessiontoken": {}, "sessionid": {}, "sid": {},
+	"session": {}, "sessiontoken": {}, "sid": {},
 }
 
 var sensitiveNameSuffixes = []string{
-	"password", "passwd", "passphrase", "secret", "apikey", "accesskey", "secretkey", "clientkey", "accesstoken", "refreshtoken", "authtoken", "authorization", "credential", "credentials", "privatekey", "clientsecret", "useremail", "username", "userid", "clientid", "tenantid", "loginname", "loginid", "accountname", "accountid", "email", "cookie", "sessiontoken", "sessionid", "session", "auth",
+	"password", "passwd", "passphrase", "secret", "apikey", "accesskey", "secretkey", "clientkey", "accesstoken", "refreshtoken", "authtoken", "authorization", "credential", "credentials", "privatekey", "clientsecret", "useremail", "username", "userid", "clientid", "tenantid", "loginname", "loginid", "accountname", "accountid", "email", "cookie", "sessiontoken", "session", "auth",
 }

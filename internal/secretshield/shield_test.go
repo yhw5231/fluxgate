@@ -251,6 +251,274 @@ func TestProtectMultipartKeepsFileBytes(t *testing.T) {
 	}
 }
 
+func TestSensitiveNameKeepsSessionRoutingIdentifiersOutOfCredentials(t *testing.T) {
+	for _, name := range []string{
+		"session_id", "session-id", "Session-Id", "x-session-id", "x-opencode-session-id",
+		"x-claude-code-session-id", "thread_id", "conversation_id", "prompt_cache_key",
+	} {
+		if SensitiveName(name) {
+			t.Errorf("SensitiveName(%q) = true, want false for a routing identifier", name)
+		}
+	}
+	for _, name := range []string{"session", "sid", "session_token", "sessionToken", "session_secret", "client_secret", "api_key"} {
+		if !SensitiveName(name) {
+			t.Errorf("SensitiveName(%q) = false, want true for a credential", name)
+		}
+	}
+}
+
+func TestProtectHeadersStillProtectSessionCookies(t *testing.T) {
+	shield := New(true)
+	headers := http.Header{"Cookie": []string{"sid=first-cookie-credential; session=second-cookie-credential; theme=dark"}}
+	protected := shield.ProtectHeaders(headers)
+	cookie := protected.Get("Cookie")
+	if strings.Contains(cookie, "first-cookie-credential") || strings.Contains(cookie, "second-cookie-credential") {
+		t.Fatalf("session cookie credential leaked: %q", cookie)
+	}
+	if !strings.Contains(cookie, "theme=dark") {
+		t.Fatalf("safe cookie preference changed: %q", cookie)
+	}
+}
+
+func TestProtectPreservesCodexSessionMetadataAcrossCarriers(t *testing.T) {
+	shield := New(true)
+	sessionID := "019a6c1e-1234-7000-8000-111111111111"
+	threadID := "019a6c1e-1234-7000-8000-222222222222"
+	installationID := "019a6c1e-1234-7000-8000-333333333333"
+	turnMetadata, err := json.Marshal(map[string]any{
+		"installation_id": installationID,
+		"session_id":      sessionID,
+		"thread_id":       threadID,
+		"request_kind":    "turn",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	requestBody, err := json.Marshal(map[string]any{
+		"model":            "gpt-5.2-codex",
+		"instructions":     "You are Codex.",
+		"input":            []any{map[string]any{"type": "message", "role": "user", "content": "hello"}},
+		"store":            false,
+		"stream":           true,
+		"prompt_cache_key": sessionID,
+		"client_metadata": map[string]any{
+			"x-codex-installation-id": installationID,
+			"session_id":              sessionID,
+			"thread_id":               threadID,
+			"x-codex-turn-metadata":   string(turnMetadata),
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	protectedBody := shield.ProtectJSON(requestBody)
+	if string(protectedBody) != string(requestBody) {
+		t.Fatalf("Codex session metadata changed:\n before=%s\n after=%s", requestBody, protectedBody)
+	}
+
+	headers := make(http.Header)
+	headers.Set("session-id", sessionID)
+	headers.Set("session_id", sessionID)
+	headers.Set("thread-id", threadID)
+	headers.Set("x-client-request-id", threadID)
+	headers.Set("x-codex-turn-metadata", string(turnMetadata))
+	headers.Set("x-opencode-session-id", sessionID)
+	headers.Set("x-session-affinity", sessionID)
+	protectedHeaders := shield.ProtectHeaders(headers)
+	for name, values := range headers {
+		if got := protectedHeaders.Values(name); len(got) != 1 || got[0] != values[0] {
+			t.Fatalf("header %s changed: got %q, want %q", name, got, values)
+		}
+	}
+	requestURL, err := url.Parse("/v1/responses?session_id=" + sessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	protectedURL := shield.ProtectURL(requestURL)
+	if got := protectedURL.Query().Get("session_id"); got != sessionID {
+		t.Fatalf("query session_id = %q, want %q", got, sessionID)
+	}
+	if shield.HasTokens() {
+		t.Fatalf("routing metadata created protected tokens: %#v", shield.Mappings())
+	}
+	if got := shield.InjectGuidance("/v1/responses", protectedBody); string(got) != string(requestBody) {
+		t.Fatalf("guidance was injected for a request with no credentials: %s", got)
+	}
+}
+
+func TestProtectCodexRequestShieldsCredentialsWithoutTouchingSession(t *testing.T) {
+	shield := New(true)
+	sessionID := "019a6c1e-1234-7000-8000-111111111111"
+	raw := []byte(`{"model":"gpt-5.2-codex","password":"body-credential","client_metadata":{"session_id":"` + sessionID + `"},"prompt_cache_key":"` + sessionID + `"}`)
+	protected := shield.ProtectJSON(raw)
+	var decoded map[string]any
+	if err := json.Unmarshal(protected, &decoded); err != nil {
+		t.Fatalf("protected body is not JSON: %v", err)
+	}
+	if decoded["password"] == "body-credential" {
+		t.Fatal("body credential was not protected")
+	}
+	metadata, _ := decoded["client_metadata"].(map[string]any)
+	if metadata["session_id"] != sessionID || decoded["prompt_cache_key"] != sessionID {
+		t.Fatalf("session routing values changed: %#v", decoded)
+	}
+	headers := make(http.Header)
+	headers.Set("session-id", sessionID)
+	headers.Set("X-Custom-Secret", "header-credential")
+	protectedHeaders := shield.ProtectHeaders(headers)
+	if protectedHeaders.Get("session-id") != sessionID {
+		t.Fatalf("session-id header = %q, want original", protectedHeaders.Get("session-id"))
+	}
+	if protectedHeaders.Get("X-Custom-Secret") == "header-credential" {
+		t.Fatal("header credential was not protected")
+	}
+	credentialURL, err := url.Parse("/v1/responses?session_id=" + sessionID + "&api_key=query-credential")
+	if err != nil {
+		t.Fatal(err)
+	}
+	protectedURL := shield.ProtectURL(credentialURL)
+	if got := protectedURL.Query().Get("session_id"); got != sessionID {
+		t.Fatalf("query session_id = %q, want %q", got, sessionID)
+	}
+	if got := protectedURL.Query().Get("api_key"); got == "query-credential" {
+		t.Fatalf("query credential was not protected: %q", got)
+	}
+	if !shield.HasTokens() {
+		t.Fatal("credentials did not create tokens")
+	}
+	restored := shield.Restore(string(protected))
+	var restoredBody map[string]any
+	if err := json.Unmarshal([]byte(restored), &restoredBody); err != nil {
+		t.Fatalf("restored body is not JSON: %v", err)
+	}
+	if restoredBody["password"] != "body-credential" {
+		t.Fatalf("password = %v, want body-credential", restoredBody["password"])
+	}
+}
+
+func TestProtectInlineSkipsCodeTypeAnnotations(t *testing.T) {
+	shield := New(true)
+	samples := []string{
+		"- pressKey(key: string, modifiers?: Modifier[]) -> ActionResult — press and release a key or key chord",
+		"Value = string | number | boolean | null | JsonValue[] | { [key: string]: JsonValue }; numbers must be finite.",
+		"- sendKeyEvent(key: string, direction: 'down' | 'up') -> ActionResult — send one key down or up",
+		"function login(username: string, password: string, token?: string) {}",
+	}
+	for _, sample := range samples {
+		if got := shield.protectInline(sample); got != sample {
+			t.Fatalf("type annotation was tokenized:\n before=%q\n after=%q", sample, got)
+		}
+	}
+	if shield.HasTokens() {
+		t.Fatalf("type annotations created protected tokens: %#v", shield.Mappings())
+	}
+}
+
+func TestProtectInlineStillProtectsLiteralCredentials(t *testing.T) {
+	samples := []string{
+		"use api_key=sk_live_51H7xYZ9876543210 to authenticate",
+		"password: 'core secret 123'",
+		"token: ghp_AbCdEf1234567890xyz",
+		"key: abcd-1234-efgh-5678",
+		"passphrase: correcthorsebatterystaple",
+	}
+	for _, sample := range samples {
+		shield := New(true)
+		protected := shield.protectInline(sample)
+		if protected == sample || !strings.Contains(protected, tokenPrefix) {
+			t.Fatalf("literal credential was not protected: before=%q after=%q", sample, protected)
+		}
+		if restored := shield.Restore(protected); restored != sample {
+			t.Fatalf("literal credential did not restore: got=%q want=%q", restored, sample)
+		}
+		if !shield.HasTokens() {
+			t.Fatalf("literal credential did not create a token: %q", sample)
+		}
+	}
+}
+func TestProtectJSONKeepsDSToolDefinitionsAndSystemPromptIntact(t *testing.T) {
+	shield := New(true)
+	// Representative shape of a DSH client request to /v1/chat/completions:
+	// the system prompt embeds tool documentation with TypeScript signatures,
+	// and tool definitions contain JSON Schema properties named like
+	// credentials. None of this is user secret material.
+	body := []byte(`{"model":"gpt-6.3-astra","messages":[{"role":"system","content":"You are DSH. Tool notes:\n- pressKey(key: string, modifiers?: Modifier[]) -> ActionResult\n- sendKeyEvent(key: string, direction: 'down' | 'up') -> ActionResult\nValue = string | number | boolean | null | JsonValue[] | { [key: string]: JsonValue }"},{"role":"user","content":"hello"}],"tools":[{"type":"function","function":{"name":"store_credentials","description":"store login data: password: hunter2-abc","parameters":{"type":"object","properties":{"session_id":{"type":"string","description":"The session_id from an earlier result."},"password":{"type":"string","description":"Password to store."},"api_key":{"type":"string"},"user":{"type":"string"}},"required":["password"]}}}],"stream":true,"stream_options":{"include_usage":true},"store":false,"reasoning_effort":"max"}`)
+	protected := shield.ProtectJSON(body)
+	if string(protected) != string(body) {
+		t.Fatalf("DSH tool metadata changed:\n before=%s\n after=%s", body, protected)
+	}
+	if shield.HasTokens() {
+		t.Fatalf("DSH tool metadata created tokens: %#v", shield.Mappings())
+	}
+	if got := shield.InjectGuidance("/v1/chat/completions", protected); string(got) != string(body) {
+		t.Fatalf("guidance was injected into a request with no user credentials: %s", got)
+	}
+}
+
+func TestProtectJSONShieldsUserContentAndGuidesInsideExistingSystemMessage(t *testing.T) {
+	const systemText = "You are DSH. pressKey(key: string, modifiers?: Modifier[])"
+	original := map[string]any{
+		"model": "gpt-6.3-astra",
+		"messages": []any{
+			map[string]any{"role": "system", "content": systemText},
+			map[string]any{"role": "user", "content": "use api_key=abc123XYZ789secret for this call"},
+		},
+		"tools": []any{map[string]any{"type": "function", "function": map[string]any{
+			"name": "store_credentials",
+			"parameters": map[string]any{"type": "object", "properties": map[string]any{
+				"password": map[string]any{"type": "string", "description": "Password to store, e.g. password: hunter2-abc."},
+				"api_key":  map[string]any{"type": "string"},
+			}},
+		}}},
+	}
+	raw, err := json.Marshal(original)
+	if err != nil {
+		t.Fatal(err)
+	}
+	shield := New(true)
+	protected := shield.ProtectJSON(raw)
+	if string(protected) == string(raw) {
+		t.Fatal("user credential was not protected")
+	}
+	var decoded map[string]any
+	if err := json.Unmarshal(protected, &decoded); err != nil {
+		t.Fatalf("protected body is not JSON: %v", err)
+	}
+	toolsProtected, _ := json.Marshal(decoded["tools"])
+	toolsOriginal, _ := json.Marshal(original["tools"])
+	if string(toolsProtected) != string(toolsOriginal) {
+		t.Fatalf("tool definition changed:\n before=%s\n after=%s", toolsOriginal, toolsProtected)
+	}
+	messages := decoded["messages"].([]any)
+	system := messages[0].(map[string]any)
+	user := messages[1].(map[string]any)
+	if system["content"] != systemText {
+		t.Fatalf("system prompt changed: %v", system["content"])
+	}
+	userText := user["content"].(string)
+	if strings.Contains(userText, "abc123XYZ789secret") || !strings.Contains(userText, tokenPrefix) {
+		t.Fatalf("user credential was not tokenized: %v", userText)
+	}
+	restored := shield.Restore(userText)
+	if restored != "use api_key=abc123XYZ789secret for this call" {
+		t.Fatalf("user content did not restore: %q", restored)
+	}
+
+	guided := shield.InjectGuidance("/v1/chat/completions", protected)
+	var guidedBody map[string]any
+	if err := json.Unmarshal(guided, &guidedBody); err != nil {
+		t.Fatalf("guided body is not JSON: %v", err)
+	}
+	guidedMessages := guidedBody["messages"].([]any)
+	if len(guidedMessages) != 2 {
+		t.Fatalf("guidance added a separate system message: got %d messages, want 2", len(guidedMessages))
+	}
+	guidedSystem := guidedMessages[0].(map[string]any)["content"].(string)
+	if !strings.Contains(guidedSystem, "preserve its spelling exactly") || !strings.HasSuffix(guidedSystem, systemText) {
+		t.Fatalf("guidance was not merged into the existing system message: %q", guidedSystem)
+	}
+}
+
 type chunkedReadCloser struct {
 	chunks []string
 }
