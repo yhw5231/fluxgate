@@ -168,6 +168,7 @@ func ConvertRequest(c Conversion, body []byte) ([]byte, error) {
 	if !c.Active() {
 		return body, nil
 	}
+	body = SanitizeJSONText(body)
 	var document map[string]any
 	if err := json.Unmarshal(body, &document); err != nil || document == nil {
 		return nil, fmt.Errorf("%w: the request body is not a JSON object", ErrRequestConversion)

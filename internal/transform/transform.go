@@ -136,6 +136,7 @@ func allEmpty(values []string) bool {
 
 // ApplyJSON mutates a JSON object using JSON Pointer or dotted paths.
 func ApplyJSON(body []byte, mappedModel string, rules domain.TransformRules) ([]byte, error) {
+	body = protocol.SanitizeJSONText(body)
 	var document map[string]any
 	if err := json.Unmarshal(body, &document); err != nil {
 		return nil, fmt.Errorf("decode request JSON: %w", err)

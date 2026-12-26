@@ -903,6 +903,13 @@ func (s *Server) handleProxy(endpoint proxyEndpoint) http.HandlerFunc {
 		// completion, an embedding or an image generation, and a form field for an
 		// image edit, which uploads its source image beside it.
 		content := transform.NewBody(r.Header.Get("Content-Type"), body)
+		if content.Shape == transform.ShapeJSON {
+			// Conversation history can carry NUL characters from tool output.
+			// Neutralize them before routing or protocol conversion so strict
+			// upstreams never receive U+0000 in prompt text.
+			body = protocol.SanitizeJSONText(body)
+			content.Raw = body
+		}
 		model, err := content.Model()
 		if err != nil {
 			if content.Shape == transform.ShapeJSON {
